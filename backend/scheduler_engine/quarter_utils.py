@@ -128,3 +128,58 @@ def is_valid_quarter_pair(
     names_a = set(group_names(parent_a)) or {parent_a}
     names_b = set(group_names(parent_b)) or {parent_b}
     return bool(names_a & names_b)
+
+
+def quarter_pair_indexes(items):
+    """Parelles 1Q/2Q que han d'anar alineades.
+
+    `items` és una llista de (grup, assignatura, professors, durada); els
+    elements amb durada `None` s'ignoren. Retorna parelles d'índexs (a, b), a < b.
+
+    Criteri (el mateix per al solver i per a l'alineació posterior):
+      1. Un 1Q i un 2Q amb algun professor en comú i algun grup en comú.
+      2. Per a cada grup, els 1Q i 2Q que hi han quedat sense parella (dins
+         d'aquell grup) s'aparellen encara que tinguin un altre professor,
+         preferint la mateixa durada. Dins d'un grup una activitat només té
+         una parella; però una 2Q compartida (GI+GP) pot quedar alineada
+         alhora amb la 1Q de cada grup."""
+    info = []
+    for group, subject, teachers, duration in items:
+        parent, quarter = parent_and_quarter(group, subject)
+        names = set(group_names(parent)) or {parent}
+        info.append((quarter if duration is not None else None, names, set(teachers or ()), duration))
+
+    pairs = []
+    seen = set()
+    matched = set()  # (índex, grup) ja aparellat dins d'aquell grup
+
+    def add(a, b, groups):
+        key = (min(a, b), max(a, b))
+        if key not in seen:
+            seen.add(key)
+            pairs.append(key)
+        for name in groups:
+            matched.add((a, name))
+            matched.add((b, name))
+
+    for a in range(len(info)):
+        for b in range(a + 1, len(info)):
+            quarter_a, names_a, teachers_a, _ = info[a]
+            quarter_b, names_b, teachers_b, _ = info[b]
+            if quarter_a is None or quarter_b is None or quarter_a == quarter_b:
+                continue
+            shared = names_a & names_b
+            if shared and teachers_a & teachers_b:
+                add(a, b, shared)
+
+    for group in sorted({name for _q, names, _t, _d in info for name in names}):
+        ones = [i for i, x in enumerate(info) if x[0] == "1q" and group in x[1] and (i, group) not in matched]
+        twos = [i for i, x in enumerate(info) if x[0] == "2q" and group in x[1] and (i, group) not in matched]
+        for one in ones:
+            if not twos:
+                break
+            two = min(twos, key=lambda t: (info[t][3] != info[one][3], t))
+            twos.remove(two)
+            add(one, two, (group,))
+    return pairs
+

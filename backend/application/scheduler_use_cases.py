@@ -412,7 +412,17 @@ class SchedulerUseCases:
             baseline_keys = {self._conflict_key(conflict) for conflict in baseline_conflicts}
             compacted_activities = self._compact_without_conflicts(list(proposal.activities), baseline_keys)
             proposal.activities = self._insert_default_group_breaks(compacted_activities)
+            positions_before_alignment = {
+                id(activity): (activity.day, activity.start) for activity in proposal.activities
+            }
+            gaps_before_alignment = self._group_gap_violations(proposal.activities)
             aligned_proposal = self._apply_quarter_pair_alignment(proposal)
+            if self._group_gap_violations(aligned_proposal.activities) > gaps_before_alignment:
+                # Alinear les 1Q/2Q no pot deixar un forat de 2 o més franges a cap grup.
+                for activity in aligned_proposal.activities:
+                    previous = positions_before_alignment.get(id(activity))
+                    if previous is not None:
+                        activity.day, activity.start = previous
             final_schedule = self._build_schedule(list(aligned_proposal.activities))
             final_conflicts = self._scheduler_engine.validate(final_schedule)
             new_conflicts = [
@@ -515,6 +525,17 @@ class SchedulerUseCases:
             self._proposal_store[proposal.id] = proposal
 
         best_proposal = proposals[0]
+
+        # Les reunions de coordinació que no s'han pogut planificar surten al
+        # panell d'incidències de generació (s'afegeix després d'ordenar, perquè
+        # afecta per igual totes les propostes i no ha de canviar quina és la millor).
+        coordination_warnings = self._coordination_unplanned_warnings(meeting_report)
+        for proposal in proposals:
+            proposal.warnings = [
+                *(proposal.warnings or []),
+                *coordination_warnings,
+                *self._missing_break_warnings(proposal.activities),
+            ]
 
         # Unifica "Incidències de generació" i "Sense franja": totes dues
         # han de mostrar exactament les mateixes activitats no col·locades.
@@ -1257,6 +1278,73 @@ class SchedulerUseCases:
                 return locked_assignment
         return assignment
 
+    # Cap grup pot tenir un forat de 2 o més franges en un dia, excepte 1r COM
+    # els dimecres (dinar enmig de la jornada). Mateixa regla que al solver.
+    _GROUP_GAP_EXCEPTIONS = {("1r com", "dimecres")}
+
+    def _group_gap_violations(self, activities: List[Activity]) -> int:
+        """Nombre de (grup, dia) amb més d'1 franja buida entre la primera i l'última classe."""
+        hour_names = [str(name or "").strip() for name in (self._time_labels.get("hour_names") or [])]
+        occupied: Dict[tuple, set] = {}
+        for activity in activities:
+            start = str(activity.start or "").strip()
+            if not activity.group or start not in hour_names:
+                continue
+            first = hour_names.index(start)
+            for group in group_names(activity.group) or (activity.group,):
+                key = (str(group).strip().casefold(), str(activity.day or "").strip().casefold())
+                occupied.setdefault(key, set()).update(range(first, first + int(activity.duration or 0)))
+        violations = 0
+        for key, slots in occupied.items():
+            if key in self._GROUP_GAP_EXCEPTIONS:
+                continue
+            if max(slots) - min(slots) + 1 - len(slots) > 1:
+                violations += 1
+        return violations
+
+    # L'únic grup que ha de tenir descans sí o sí (dies de 3 h o més de classe).
+    _BREAK_REQUIRED_GROUPS = ("pfi",)
+    _BREAK_MIN_CLASS_SLOTS = 6
+
+    def _missing_break_warnings(self, activities: List[Activity]) -> List[str]:
+        """Avisos dels dies de PFI amb 3 h o més de classe sense cap franja de descans."""
+        hour_names = [str(name or "").strip() for name in (self._time_labels.get("hour_names") or [])]
+        occupied: Dict[tuple, set] = {}
+        for activity in activities:
+            start = str(activity.start or "").strip()
+            group = str(activity.group or "").strip().casefold()
+            if group not in self._BREAK_REQUIRED_GROUPS or start not in hour_names:
+                continue
+            if is_non_lective_tutoria(activity.subject, activity.group):
+                continue
+            first = hour_names.index(start)
+            occupied.setdefault((activity.group, activity.day), set()).update(
+                range(first, first + int(activity.duration or 0))
+            )
+        warnings: List[str] = []
+        for (group, day), slots in sorted(occupied.items(), key=lambda item: item[0]):
+            if len(slots) >= self._BREAK_MIN_CLASS_SLOTS and max(slots) - min(slots) + 1 == len(slots):
+                warnings.append(f"{group} {day}: sense descans (hi ha {len(slots) / 2:g} h de classe seguides).")
+        return warnings
+
+    @staticmethod
+    def _coordination_unplanned_warnings(report: Dict[str, Any]) -> List[str]:
+        """Avisos (text) de les reunions de coordinació que no s'han pogut planificar."""
+        warnings: List[str] = []
+        for item in (report or {}).get("unplanned", []):
+            name = item.get("name") or "?"
+            members = ", ".join(str(member) for member in item.get("members") or [])
+            if item.get("reason") == "professor_desconegut":
+                warnings.append(
+                    f"Reunió de coordinació «{name}» sense planificar: professor desconegut ({members})."
+                )
+            else:
+                warnings.append(
+                    f"Reunió de coordinació «{name}» sense planificar: no hi ha cap franja lliure "
+                    f"comuna per a {members} dins el dia i la franja indicats."
+                )
+        return warnings
+
     def _plan_coordination_meeting_activities(
         self,
         blocked_activities: List[ScheduledActivity],
@@ -1978,7 +2066,16 @@ class SchedulerUseCases:
                 remaining_ones.remove(one)
                 remaining_twos.remove(match)
 
-        for one, two in zip(remaining_ones, remaining_twos):
+        # Mateix criteri que el solver (`quarter_pair_indexes`): sense professor
+        # en comú, la 2Q d'igual durada primer; si no, la primera que quedi.
+        for one in remaining_ones:
+            if not remaining_twos:
+                break
+            two = min(
+                enumerate(remaining_twos),
+                key=lambda item: ((item[1].duration or 0) != (one.duration or 0), item[0]),
+            )[1]
+            remaining_twos.remove(two)
             pairs.append((one, two))
 
         return pairs

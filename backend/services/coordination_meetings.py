@@ -13,7 +13,7 @@ Camp d'una reunió:
   hours         durada en hores (per defecte 1)
   preferred_day dia preferit (per defecte Dimecres)
   window_start  inici de la franja preferida (per defecte 8:00)
-  window_end    final de la franja preferida (per defecte 14:00, exclòs)
+  window_end    final de la franja preferida (per defecte 13:00, exclòs)
   series        reunions amb el mateix nom de sèrie s'intenten posar
                 seguides, una darrere l'altra (per defecte buit = soles)
   active        si és fals s'ignora
@@ -29,7 +29,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 SUBJECT_PREFIX = "Coordinació conjunta"
 DEFAULT_PREFERRED_DAY = "Dimecres"
 DEFAULT_WINDOW_START = "8:00"
-DEFAULT_WINDOW_END = "14:00"
+DEFAULT_WINDOW_END = "13:00"
 _MAX_PERMUTED_SERIES = 4
 
 Slot = Tuple[int, int]  # (índex de dia, índex de franja)
@@ -141,12 +141,12 @@ def plan_meetings(
     franges on aquell professor no és disponible. Retorna `(planificades,
     sense_lloc)`.
 
-    Ordre de preferència, per a cada sèrie de reunions:
-      1. totes seguides, el dia i dins la franja preferits;
-      2. cada reunió soleta, el dia i dins la franja preferits;
-      3. el dia preferit, a qualsevol hora;
-      4. un altre dia, dins la franja preferida;
-      5. un altre dia, a qualsevol hora.
+    El dia i la franja són obligatoris (per defecte, dimecres al matí): per a
+    cada sèrie de reunions
+      1. es prova de posar-les totes seguides, el dia i dins la franja indicats;
+      2. si no hi caben seguides, cada reunió soleta, el dia i dins la franja.
+    Si ni així hi ha una franja lliure per a tots els assistents, la reunió no
+    es mou a un altre dia ni a una altra hora: es retorna com a sense lloc.
     Mai no es posa una reunió on algun dels assistents no és disponible, ni
     dues reunions amb algun assistent comú a la mateixa franja.
     """
@@ -209,7 +209,6 @@ def plan_meetings(
         window = grid.window(first["window_start"], first["window_end"])
         preferred_day = grid.day_index(first["preferred_day"])
         days_pref = [preferred_day] if preferred_day is not None else []
-        days_other = [d for d in range(len(grid.day_names)) if d not in days_pref]
 
         # 1) tota la sèrie seguida, el dia i dins la franja preferits
         if len(series) > 1:
@@ -240,18 +239,13 @@ def plan_meetings(
             if done:
                 continue
 
-        # 2..5) reunions una per una
+        # 2) reunions una per una
         for meeting in series:
             m_window = grid.window(meeting["window_start"], meeting["window_end"])
             m_pref = grid.day_index(meeting["preferred_day"])
             m_days_pref = [m_pref] if m_pref is not None else []
-            m_days_other = [d for d in range(len(grid.day_names)) if d not in m_days_pref]
-            options = [
-                (m_days_pref, True),
-                (m_days_pref, False),
-                (m_days_other, True),
-                (m_days_other, False),
-            ]
+            # Només el dia (si n'hi ha) i la franja indicats; sense recanvis.
+            options = [(m_days_pref or list(range(len(grid.day_names))), True)]
             found = None
             for days, in_window in options:
                 for day in days:

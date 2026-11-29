@@ -13,12 +13,13 @@ Regles modelades (les mateixes que el col·locador i el validador):
   - una aula no pot acollir dues activitats alhora
   - distribucions de sessions permeses per assignatura, en dies diferents
   - màxim de dies per professor i per grup
-  - forats de grup (GI/GP: màx. 1 franja buida al dia; la resta: 1 forat)
+  - forats de grup (màx. 1 franja buida al dia; només 1r COM dimecres pot tenir un forat més llarg, pel dinar)
   - assignatures compartides GI+GP a l'inici o al final del dia
 Preferències (el solver les maximitza, però mai a costa de deixar un bloc
 sense col·locar), per ordre d'importància:
   - parelles "Consecutiva amb": mateix dia, una darrere l'altra
-  - parelles 1Q/2Q del mateix professor que comparteixen grup: mateixa hora d'inici o
+  - parelles 1Q/2Q (mateix professor i grup; si no, mateix grup amb un altre
+    professor, preferint la mateixa durada): mateixa hora d'inici o
     d'acabament (així una de 4 h i una de 3 h poden anar juntes i acabar a la vegada)
   - començar com més aviat millor, i que cada grup comenci aviat a CADA quadrimestre
     (les assignatures de tot el curs abans que les d'un sol quadrimestre)
@@ -40,7 +41,7 @@ except ModuleNotFoundError:  # pragma: no cover
 
 from .models import GenerationContext
 from .placement_strategy import GreedyPlacementStrategy
-from .quarter_utils import group_names, is_valid_quarter_pair, parent_and_quarter
+from .quarter_utils import group_names, parent_and_quarter, quarter_pair_indexes
 from .subject_utils import is_non_class_subject
 from .teacher_utils import teacher_names
 
@@ -48,6 +49,15 @@ from .teacher_utils import teacher_names
 SolverPlacement = Tuple[int, int, int, int, int]
 
 _STRICT_GAP_GROUPS = {"gi", "gp"}
+# Cap grup pot tenir un forat de 2 o més franges en un dia (màx. 1 franja buida),
+# excepte 1r COM els dimecres, que té el dinar enmig de la jornada.
+_LUNCH_GAP_EXCEPTIONS = {("1r com", "dimecres")}
+# Grups que han de tenir un descans (una franja buida enmig de la jornada) els
+# dies de 3 h o més de classe, a 1 h o més de l'inici i a 1 h 30 o més del final.
+# Es persegueix amb molt de pes (no és una condició dura: no sempre hi cap).
+_BREAK_GROUPS = {"pfi"}
+_BREAK_MIN_DAY_SLOTS = 6
+_WEIGHT_BREAK = 4000  # per dia amb descans: més que una parella 1Q/2Q i que una consecutiva
 # Les parelles pesen molt més que l'hora: primer unir, després començar aviat.
 _WEIGHT_CONSECUTIVE = 1000
 _WEIGHT_QUARTER = 3000
@@ -83,15 +93,11 @@ def _preference_pairs(requirements, pairs):
         for a, b in pairs
         if durations[a] is not None and durations[b] is not None
     ]
-    teachers = [set(teacher_names(r.teacher_id)) for r in requirements]
-    quarter = []
-    for a in range(len(requirements)):
-        for b in range(a + 1, len(requirements)):
-            if durations[a] is None or durations[b] is None or not (teachers[a] & teachers[b]):
-                continue
-            ra, rb = requirements[a], requirements[b]
-            if is_valid_quarter_pair(ra.group_id, ra.subject_id, rb.group_id, rb.subject_id):
-                quarter.append((a, b, durations[a], durations[b]))
+    items = [
+        (r.group_id, r.subject_id, teacher_names(r.teacher_id), durations[i])
+        for i, r in enumerate(requirements)
+    ]
+    quarter = [(a, b, durations[a], durations[b]) for a, b in quarter_pair_indexes(items)]
     return consecutive, quarter
 
 
@@ -250,9 +256,11 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
     day_names = config.get("day_names") or []
     hour_names = config.get("hour_names") or []
     day_index = {str(n).strip().casefold(): i for i, n in enumerate(day_names)}
+    day_names_cf = [str(n).strip().casefold() for n in day_names]
 
     # --- disponibilitat (activitats sintètiques i fixes del context) ---------
     teacher_blocked, group_blocked = set(), set()
+    group_fixed_class = set()  # classes fixes ja col·locades (compten per als forats i el descans)
     fixed_days: Dict[str, set] = defaultdict(set)
     fixed_ids = {id(a) for a in context.fixed_activities}
     for act in context.existing_scheduled_activities:
@@ -264,9 +272,14 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             # com a dia de classe del professor (igual que al validador).
             if id(act) in fixed_ids and not is_non_class_subject((act.teaching_block.metadata or {}).get("subject")):
                 fixed_days[t.casefold()].add(act.day)
+        is_class = not (act.metadata or {}).get("synthetic") and not is_non_class_subject(
+            (act.teaching_block.metadata or {}).get("subject")
+        )
         for g in group_names(act.group_id):
             for p in slots:
                 group_blocked.add((g, act.day, p))
+                if is_class:
+                    group_fixed_class.add((g, act.day, p))
 
     rooms_enabled = bool(config.get("room_constraints_enabled", True))
     room_blocked = set()
@@ -417,6 +430,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
     # --- ocupació per grup/dia/franja: forats i vora del dia ------------------
     all_groups = sorted({g for info in infos for g in info["groups"]})
     occ, pre, suf = {}, {}, {}
+    break_terms = []
     for g in all_groups:
         for d in range(days):
             for p in range(periods):
@@ -424,7 +438,10 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                 o = m.NewBoolVar(f"o_{g}_{d}_{p}")
                 for v in vs:
                     m.AddImplication(v, o)
-                m.Add(o <= sum(vs)) if vs else m.Add(o == 0)
+                if (g, d, p) in group_fixed_class:
+                    m.Add(o == 1)
+                else:
+                    m.Add(o <= sum(vs)) if vs else m.Add(o == 0)
                 occ[(g, d, p)] = o
                 pre[(g, d, p)] = m.NewBoolVar(f"pre_{g}_{d}_{p}")
                 suf[(g, d, p)] = m.NewBoolVar(f"suf_{g}_{d}_{p}")
@@ -442,13 +459,28 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                     m.AddImplication(occ[(g, d, p + 1)], b)
                     m.AddImplication(suf[(g, d, p + 1)], b)
                     m.Add(b <= occ[(g, d, p + 1)] + suf[(g, d, p + 1)])
-            if g in _STRICT_GAP_GROUPS:
+            if (g, day_names_cf[d] if d < len(day_names_cf) else "") not in _LUNCH_GAP_EXCEPTIONS:
                 gaps = []
                 for p in range(periods):
                     gp = m.NewBoolVar(f"gap_{g}_{d}_{p}")
                     m.AddBoolOr([occ[(g, d, p)], pre[(g, d, p)].Not(), suf[(g, d, p)].Not(), gp])
                     gaps.append(gp)
                 m.Add(sum(gaps) <= 1)
+                if g in _BREAK_GROUPS:
+                    # `gaps[p]` passa a ser exacte (franja buida entre classes).
+                    for p in range(periods):
+                        m.AddImplication(gaps[p], occ[(g, d, p)].Not())
+                        m.AddImplication(gaps[p], pre[(g, d, p)])
+                        m.AddImplication(gaps[p], suf[(g, d, p)])
+                    broke = m.NewBoolVar(f"break_{g}_{d}")
+                    m.Add(sum(occ[(g, d, p)] for p in range(periods)) >= _BREAK_MIN_DAY_SLOTS).OnlyEnforceIf(broke)
+                    m.Add(sum(gaps) == 1).OnlyEnforceIf(broke)
+                    for p in range(periods):
+                        before = sum(occ[(g, d, q)] for q in range(p))
+                        after = sum(occ[(g, d, q)] for q in range(p + 1, periods))
+                        m.Add(before >= 2).OnlyEnforceIf([broke, gaps[p]])
+                        m.Add(after >= 3).OnlyEnforceIf([broke, gaps[p]])
+                    break_terms.append(_WEIGHT_BREAK * broke)
             else:
                 runs = []
                 for p in range(periods):
@@ -495,8 +527,8 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
         pair_terms.append(_WEIGHT_QUARTER * aligned)
 
     late_terms = [_WEIGHT_LATENESS * s_ * v for (_i, _k, _j, _d, s_, _du, v) in xs if s_ > 0]
-    if pair_terms:
-        m.Maximize(sum(pair_terms))
+    if pair_terms or break_terms:
+        m.Maximize(sum(pair_terms) + sum(break_terms))
 
     # --- blocs fixats a la posició que ja tenien al voraç -------------------------
     by_block = defaultdict(list)
@@ -519,6 +551,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
         if solver.Value(v)
     ]
     score = sum(solver.Value(term) for term in pair_terms)
+    breaks_made = sum(solver.Value(term) for term in break_terms)
 
     # Fase 2: amb la solució trobada com a punt de partida, s'intenta que els
     # blocs comencin més aviat sense perdre cap parella unida.
@@ -527,6 +560,8 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             m.AddHint(v, solver.Value(v))
         if pair_terms:
             m.Add(sum(pair_terms) >= score)
+        if break_terms:
+            m.Add(sum(break_terms) >= breaks_made)
         start_terms = _semester_start_terms(m, xs, infos, periods, days)
         m.Minimize(sum(late_terms) + _WEIGHT_SEMESTER_START * sum(start_terms))
         solver2 = cp_model.CpSolver()

@@ -17,7 +17,12 @@ from backend.repositories.working_timetable_repository import WorkingTimetableRe
 from backend.routes.academic_workbook_spreadsheet import build_workbook, import_workbook
 from backend.scheduler_engine.engine import SchedulerEngine
 from backend.scheduler_engine.models import SchoolCalendar
-from backend.services.coordination_meetings import is_joint_coordination_subject, meeting_subject, plan_meetings
+from backend.services.coordination_meetings import (
+    is_joint_coordination_subject,
+    meeting_subject,
+    normalize_meeting,
+    plan_meetings,
+)
 
 DAYS = ["Dilluns", "Dimarts", "Dimecres", "Dijous", "Divendres"]
 HOURS = [f"{8 + index // 2}:{'00' if index % 2 == 0 else '30'}" for index in range(28)]  # 8:00 .. 21:30
@@ -71,17 +76,43 @@ def test_a_meeting_is_never_planned_where_an_attendee_is_unavailable():
             assert item["start_index"] >= 6
 
 
-def test_when_the_preferred_morning_is_not_possible_each_meeting_is_still_planned():
+def test_meetings_are_never_moved_out_of_wednesday_morning():
     blocked = _block("Eli", "Dimecres", 0, 12)  # Eli no pot tot el matí de dimecres
+
+    planned, unplanned = plan_meetings(_meetings(), blocked, DAYS, HOURS)
+
+    assert planned == []  # no es mouen a un altre dia ni a la tarda
+    assert {item["name"] for item in unplanned} == {"Gràfic", "PFI", "COM"}
+    assert all(item["reason"] == "no_common_slot" for item in unplanned)
+
+
+def test_every_planned_meeting_is_on_wednesday_morning_even_when_the_series_cannot_be_consecutive():
+    # dos forats (9:30 i 12:00) que impedeixen tenir tres reunions seguides
+    blocked = _merge(_block("Eli", "Dimecres", 3, 4), _block("Eli", "Dimecres", 8, 9))
 
     planned, unplanned = plan_meetings(_meetings(), blocked, DAYS, HOURS)
 
     assert unplanned == []
     assert len(planned) == 3
-    assert not any(item["within_preferred_window"] and item["day"] == "Dimecres" for item in planned)
-    # i cap parella de reunions amb l'Eli no se solapa
-    slots = [(item["day_index"], p) for item in planned for p in range(item["start_index"], item["start_index"] + item["blocks"])]
+    assert all(item["day"] == "Dimecres" and item["within_preferred_window"] for item in planned)
+    assert not any(item["consecutive_series"] for item in planned)
+    slots = [p for item in planned for p in range(item["start_index"], item["start_index"] + item["blocks"])]
     assert len(slots) == len(set(slots))
+
+
+def test_by_default_a_meeting_must_end_by_13_00():
+    blocked = _block("Eli", "Dimecres", 0, 10)  # Eli no pot fins les 13:00 (lliure de 13:00 en endavant)
+
+    planned, unplanned = plan_meetings(_meetings(), blocked, DAYS, HOURS)
+
+    assert planned == []  # ni a les 13:00 ni més tard: la franja acaba a les 13:00
+    assert {item["name"] for item in unplanned} == {"Gràfic", "PFI", "COM"}
+
+
+def test_the_default_window_of_a_meeting_is_wednesday_from_8_00_to_13_00():
+    meeting = normalize_meeting({"name": "X"})
+
+    assert (meeting["preferred_day"], meeting["window_start"], meeting["window_end"]) == ("Dimecres", "8:00", "13:00")
 
 
 def test_a_meeting_nobody_can_attend_is_reported_instead_of_dropped():
@@ -287,6 +318,39 @@ def test_a_meeting_with_an_unknown_teacher_is_reported_not_silently_dropped():
 
     unplanned = result["coordination_meetings"]["unplanned"]
     assert unplanned == [{"name": "Fantasma", "reason": "professor_desconegut", "members": ["Ningú"]}]
+
+
+def test_an_unplanned_meeting_shows_up_in_the_generation_incidents_of_every_proposal():
+    repo = AcademicDataRepository()
+    _school_with_meeting(repo)
+    repo.create_coordination_meeting({"name": "Fantasma", "coordinator": "Ningú", "participants": ["Eli"]})
+
+    result = _generation_use_cases(repo).generate_proposals_from_academic_data()
+
+    expected = "Reunió de coordinació «Fantasma» sense planificar: professor desconegut (Ningú)."
+    for proposal in result["proposals"]:
+        assert expected in proposal["warnings"]
+    assert result["unscheduled_activities"] == []  # no bloqueja l'acceptació de la proposta
+
+
+def test_a_meeting_without_a_common_slot_is_reported_with_its_attendees():
+    text = SchedulerUseCases._coordination_unplanned_warnings(
+        {"unplanned": [{"name": "PFI", "members": ["Eli", "Cristina"], "reason": "no_common_slot"}]}
+    )
+
+    assert text == [
+        "Reunió de coordinació «PFI» sense planificar: no hi ha cap franja lliure comuna per a Eli, Cristina "
+        "dins el dia i la franja indicats."
+    ]
+
+
+def test_generation_without_unplanned_meetings_adds_no_incident():
+    repo = AcademicDataRepository()
+    _school_with_meeting(repo)
+
+    result = _generation_use_cases(repo).generate_proposals_from_academic_data()
+
+    assert not any("Reunió de coordinació" in str(w) for w in result["best_proposal"]["warnings"])
 
 
 def test_generation_without_meetings_reports_nothing_to_plan():

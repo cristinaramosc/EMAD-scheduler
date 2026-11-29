@@ -237,7 +237,7 @@ class CoordinationMeetingDTO(BaseModel):
     hours: Optional[float] = Field(default=1.0, gt=0)
     preferred_day: Optional[str] = "Dimecres"
     window_start: Optional[str] = "8:00"
-    window_end: Optional[str] = "14:00"
+    window_end: Optional[str] = "13:00"
     series: Optional[str] = ""
 
 

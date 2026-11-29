@@ -206,7 +206,11 @@ class SchedulerGenerator:
         # prova de resoldre el problema sencer amb un solver exacte. La
         # proposta resultant entra al rànquing com qualsevol altra.
         repaired: Optional[ScheduleProposal] = None
-        if requirements_input is not None and (not proposals or min(len(p.warnings) for p in proposals) > 0):
+        if requirements_input is not None and (
+            not proposals
+            or min(len(p.warnings) for p in proposals) > 0
+            or min(self._group_gap_violations(p, context) for p in proposals) > 0
+        ):
             repaired = self._try_solver_repair(requirements_input, context, proposals)
             if repaired is not None:
                 proposals.append(repaired)
@@ -1228,18 +1232,28 @@ class SchedulerGenerator:
     _LUNCH_START = "12:00"
     _LUNCH_END = "16:00"
     _LUNCH_SLOTS = 2
+    # Cap grup pot tenir un forat de 2 o més franges en un dia, excepte 1r COM
+    # els dimecres (el dinar enmig de la jornada). Un forat d'una franja és vàlid.
+    _LUNCH_GAP_EXCEPTIONS = {("1r com", "dimecres")}
+
+    def _group_gap_violations(self, proposal: ScheduleProposal, context: GenerationContext) -> int:
+        """Nombre de (grup, dia) amb un forat de 2 o més franges a la proposta."""
+        activities = (proposal.metadata or {}).get("scheduled_activities") or []
+        if not activities:
+            return 0
+        return sum(1 for value in self._group_day_gaps(activities, context).values() if value > 1)
 
     def _group_day_gaps(self, activities: Sequence[ScheduledActivity], context: GenerationContext) -> dict:
-        """{(grup, dia): franges buides netes}. En cada dia es descompta, un
-        sol cop, fins a 1 hora de dinar (2 franges) dins la finestra 12:00-16:00."""
-        hour_names = [str(name or "").strip() for name in (context.configuration.get("hour_names") or [])]
-        lunch = None
-        if self._LUNCH_START in hour_names and self._LUNCH_END in hour_names:
-            lunch = (hour_names.index(self._LUNCH_START), hour_names.index(self._LUNCH_END))
+        """{(grup, dia): franges buides netes}. Cap forat es descompta, excepte
+        els dies de dinar de la jornada (`_LUNCH_GAP_EXCEPTIONS`), que no compten."""
+        day_names = [str(name or "").strip().casefold() for name in (context.configuration.get("day_names") or [])]
 
         result = {}
         for group, per_day in self._group_day_intervals(activities).items():
             for day, intervals in per_day.items():
+                if (str(group).casefold(), day_names[day] if 0 <= day < len(day_names) else "") in self._LUNCH_GAP_EXCEPTIONS:
+                    result[(group, day)] = 0
+                    continue
                 merged: list = []
                 for start, end in sorted(intervals):
                     if merged and start <= merged[-1][1]:
@@ -1247,11 +1261,7 @@ class SchedulerGenerator:
                     else:
                         merged.append((start, end))
                 holes = [(merged[i - 1][1], merged[i][0]) for i in range(1, len(merged))]
-                total = sum(end - start for start, end in holes)
-                if holes and lunch is not None:
-                    overlap = max(max(0, min(end, lunch[1]) - max(start, lunch[0])) for start, end in holes)
-                    total -= min(self._LUNCH_SLOTS, overlap)
-                result[(group, day)] = total
+                result[(group, day)] = sum(end - start for start, end in holes)
         return result
 
     def _gap_score(self, activities: Sequence[ScheduledActivity], context: GenerationContext) -> tuple:

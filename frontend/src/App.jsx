@@ -73,6 +73,32 @@ const ROOM_SHEET_COLUMNS = [
   { ...keyColumn("capacity", floatColumn), title: "Capacitat" },
 ];
 
+// Reunions de coordinació conjuntes (/academic-data/coordination-meetings).
+// "participants" s'edita com a text separat per comes.
+const COORDINATION_SHEET_COLUMNS = [
+  { ...keyColumn("name", textColumn), title: "Nom de la reunió" },
+  { ...keyColumn("active", checkboxColumn), title: "Activa" },
+  { ...keyColumn("coordinator", textColumn), title: "Coordinador/a" },
+  { ...keyColumn("participants", textColumn), title: "Participants (separats per coma)" },
+  { ...keyColumn("hours", floatColumn), title: "Durada (h)" },
+  { ...keyColumn("preferred_day", textColumn), title: "Dia preferit" },
+  { ...keyColumn("window_start", textColumn), title: "Franja des de" },
+  { ...keyColumn("window_end", textColumn), title: "Franja fins a" },
+  { ...keyColumn("series", textColumn), title: "Nom de sèrie" },
+];
+
+const coordinationPayload = (row) => ({
+  name: row.name,
+  active: row.active !== false,
+  coordinator: row.coordinator || "",
+  participants: String(row.participants || "").split(/[,;]/).map((item) => item.trim()).filter(Boolean),
+  hours: Number(row.hours) > 0 ? Number(row.hours) : 1,
+  preferred_day: row.preferred_day || "Dimecres",
+  window_start: row.window_start || "8:00",
+  window_end: row.window_end || "13:00",
+  series: row.series || "",
+});
+
 const HOURS = [
   "8:00",
   "8:30",
@@ -695,19 +721,20 @@ export default function App() {
   const [teachers, setTeachers] = useState([]);
   const [groups, setGroups] = useState([]);
   const [rooms, setRooms] = useState([]);
+  const [coordinationMeetings, setCoordinationMeetings] = useState([]);
   const [teachingAssignments, setTeachingAssignments] = useState([]);
   const [useSpreadsheetView, setUseSpreadsheetView] = useState(false);
   const [spreadsheetRows, setSpreadsheetRows] = useState([]);
   const [spreadsheetOriginalRows, setSpreadsheetOriginalRows] = useState([]);
   const [isSavingSpreadsheet, setIsSavingSpreadsheet] = useState(false);
-  const [entitySheetOpen, setEntitySheetOpen] = useState({ teachers: false, groups: false, rooms: false });
+  const [entitySheetOpen, setEntitySheetOpen] = useState({ teachers: false, groups: false, rooms: false, coordination: false });
   const [academicSearch, setAcademicSearch] = useState("");
   const [showInactiveTeachers, setShowInactiveTeachers] = useState(false);
   const [academicAssignmentGroupFilter, setAcademicAssignmentGroupFilter] = useState("");
   const [academicSort, setAcademicSort] = useState({ key: null, direction: "asc" });
-  const [entitySheetRows, setEntitySheetRows] = useState({ teachers: [], groups: [], rooms: [] });
-  const [entitySheetOriginal, setEntitySheetOriginal] = useState({ teachers: [], groups: [], rooms: [] });
-  const [isSavingEntitySheet, setIsSavingEntitySheet] = useState({ teachers: false, groups: false, rooms: false });
+  const [entitySheetRows, setEntitySheetRows] = useState({ teachers: [], groups: [], rooms: [], coordination: [] });
+  const [entitySheetOriginal, setEntitySheetOriginal] = useState({ teachers: [], groups: [], rooms: [], coordination: [] });
+  const [isSavingEntitySheet, setIsSavingEntitySheet] = useState({ teachers: false, groups: false, rooms: false, coordination: false });
   const [isGenerating, setIsGenerating] = useState(false);
   const [isExportingTemplates, setIsExportingTemplates] = useState(false);
   const [isImportingWorkbook, setIsImportingWorkbook] = useState(false);
@@ -724,6 +751,13 @@ export default function App() {
   const [isAccepting, setIsAccepting] = useState(false);
   const [error, setError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+
+  // Els avisos d'èxit són temporals: surten com un "toast" i desapareixen sols.
+  useEffect(() => {
+    if (!successMessage) return undefined;
+    const timer = setTimeout(() => setSuccessMessage(""), 3500);
+    return () => clearTimeout(timer);
+  }, [successMessage]);
   const [proposal, setProposal] = useState(null);
   const [proposals, setProposals] = useState([]);
   const [selectedProposalId, setSelectedProposalId] = useState(null);
@@ -1068,10 +1102,11 @@ export default function App() {
     setIsFetchingEntities(true);
 
     try {
-      const [teachersResp, groupsResp, roomsResp] = await Promise.all([
+      const [teachersResp, groupsResp, roomsResp, coordinationResp] = await Promise.all([
         fetch(`${API_URL}/academic-data/teachers`),
         fetch(`${API_URL}/academic-data/groups`),
         fetch(`${API_URL}/academic-data/rooms`),
+        fetch(`${API_URL}/academic-data/coordination-meetings`),
       ]);
 
       if (teachersResp.ok) {
@@ -1082,6 +1117,9 @@ export default function App() {
       }
       if (roomsResp.ok) {
         setRooms(await roomsResp.json());
+      }
+      if (coordinationResp.ok) {
+        setCoordinationMeetings(await coordinationResp.json());
       }
       // fetch subjects and assignments too
       try {
@@ -3067,7 +3105,7 @@ export default function App() {
     const isSelected = selectedActivityId === activity.id;
     const normalizedSubject = (activity.subject || "").trim().toLowerCase();
     const isSyntheticBreak = Boolean(activity.isSyntheticBreak);
-    const isBreakOrCoordination = normalizedSubject === "descans" || normalizedSubject === "coordinació" || normalizedSubject === "coordinacio" || isNonLectiveTutoriaActivity(activity);
+    const isBreakOrCoordination = normalizedSubject === "descans" || normalizedSubject === "coordinació" || normalizedSubject === "coordinacio" || normalizedSubject.startsWith("coordinació conjunta") || isNonLectiveTutoriaActivity(activity);
     const groupColor = !hasConflict && !isBreakOrCoordination ? getGroupColor(activity.group) : null;
 
     return (
@@ -3480,6 +3518,24 @@ export default function App() {
       create: (row) => apiJson("POST", "/academic-data/rooms", { name: row.name, capacity: Math.round(row.capacity || 0) }),
       update: (name, row) => apiJson("PATCH", `/academic-data/rooms/${encodeURIComponent(name)}`, { capacity: Math.round(row.capacity || 0) }),
       remove: (name) => apiJson("DELETE", `/academic-data/rooms/${encodeURIComponent(name)}`),
+    },
+    coordination: {
+      columns: COORDINATION_SHEET_COLUMNS,
+      source: () => coordinationMeetings,
+      normalize: (m) => ({
+        name: m.name || "",
+        active: m.active !== false,
+        coordinator: m.coordinator || "",
+        participants: Array.isArray(m.participants) ? m.participants.join(", ") : m.participants || "",
+        hours: m.hours ?? 1,
+        preferred_day: m.preferred_day || "Dimecres",
+        window_start: m.window_start || "8:00",
+        window_end: m.window_end || "13:00",
+        series: m.series || "",
+      }),
+      create: (row) => apiJson("POST", "/academic-data/coordination-meetings", coordinationPayload(row)),
+      update: (name, row) => apiJson("PATCH", `/academic-data/coordination-meetings/${encodeURIComponent(name)}`, coordinationPayload(row)),
+      remove: (name) => apiJson("DELETE", `/academic-data/coordination-meetings/${encodeURIComponent(name)}`),
     },
   };
 
@@ -4099,12 +4155,12 @@ export default function App() {
         </div>
       </header>
 
-      {error && <div className="notice notice--error">{error}</div>}
-      {successMessage && <div className="notice notice--success">{successMessage}</div>}
-      {isSaving && <div className="notice">Desant moviment</div>}
+      {error && <div className="notice notice--toast notice--error">{error}</div>}
+      {successMessage && <div className="notice notice--toast notice--success">{successMessage}</div>}
+      {isSaving && <div className="notice notice--toast">Desant moviment</div>}
 
       {selectedActivityId !== null && (
-        <div className="notice">Activitat seleccionada: {selectedActivityId}</div>
+        <div className="notice notice--toast notice--bottom">Activitat seleccionada: {selectedActivityId}</div>
       )}
 
       {currentScreen === "academic" && (
@@ -4113,6 +4169,7 @@ export default function App() {
             <button onClick={() => setAcademicTab("teachers")} className={academicTab === "teachers" ? "active" : ""}>Professors</button>
             <button onClick={() => setAcademicTab("groups")} className={academicTab === "groups" ? "active" : ""}>Grups d'alumnes</button>
             <button onClick={() => setAcademicTab("rooms")} className={academicTab === "rooms" ? "active" : ""}>Aules</button>
+            <button onClick={() => { setAcademicTab("coordination"); openEntitySheet("coordination"); }} className={academicTab === "coordination" ? "active" : ""}>Coordinacions ({coordinationMeetings.length})</button>
             <button onClick={() => setAcademicTab("subjects")} className={academicTab === "subjects" ? "active" : ""}>Matèries úniques ({availableSubjectOptions.length})</button>
             <button onClick={() => setAcademicTab("assignments")} className={academicTab === "assignments" ? "active" : ""}>Assignacions docents ({teachingAssignments.length})</button>
             <button style={{ marginLeft: 16 }} onClick={() => refreshAcademicLists()}>Actualitza</button>
@@ -4784,6 +4841,40 @@ export default function App() {
                 </table>
                 {renderGroupRestrictionsPanel()}
                 </>
+                )}
+              </div>
+            )}
+
+            {academicTab === "coordination" && (
+              <div>
+                <h2>Reunions de coordinació conjuntes</h2>
+                <div className="muted" style={{ marginBottom: 8 }}>
+                  Cada reunió es reserva abans de generar les classes, amb el coordinador/a i els participants. Es posen sempre el dia i dins la franja indicats (per defecte, dimecres al matí); si no hi caben, surten a les incidències. Les del mateix nom de sèrie es posen seguides. Doble clic per editar; per afegir-ne una, escriu a la darrera fila.
+                </div>
+                {entitySheetOpen.coordination ? (
+                  <div>
+                    <DataSheetGrid
+                      value={entitySheetRows.coordination}
+                      onChange={(rows) => setEntitySheetRows((prev) => ({ ...prev, coordination: rows }))}
+                      columns={COORDINATION_SHEET_COLUMNS}
+                      height={320}
+                      rowHeight={32}
+                    />
+                    <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                      <button type="button" onClick={() => saveEntitySheet("coordination")} disabled={isSavingEntitySheet.coordination}>
+                        {isSavingEntitySheet.coordination ? "Desant..." : "Desa els canvis"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEntitySheet("coordination")}
+                        disabled={isSavingEntitySheet.coordination}
+                      >
+                        Descarta els canvis
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => openEntitySheet("coordination")}>Edita les reunions</button>
                 )}
               </div>
             )}

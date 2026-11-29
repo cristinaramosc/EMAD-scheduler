@@ -352,8 +352,8 @@ def build_workbook(repo: AcademicDataRepository | None, blank: bool) -> BytesIO:
         workbook, "Coordinacions", MEETING_COLUMNS, meeting_rows,
         note=(
             "Reunions de coordinació conjuntes: cada fila és una hora que fan juntes el coordinador/a i els "
-            "participants. Les reunions amb el mateix nom de sèrie s'intenten posar seguides, el dia i la "
-            "franja preferits. Per canviar de coordinador/a o de durada, edita la fila."
+            "participants. Les reunions amb el mateix nom de sèrie s'intenten posar seguides, sempre el dia i "
+            "dins la franja indicats (si no hi caben, surten a les incidències de la generació). Per canviar de coordinador/a o de durada, edita la fila."
         ),
     )
 
