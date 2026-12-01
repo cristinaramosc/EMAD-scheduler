@@ -33,7 +33,7 @@ class SchedulerGenerator:
     _BACKTRACKING_TIME_BUDGET_S = 5.0
     # Temps màxim (segons) del solver exacte que intenta col·locar els blocs
     # que el voraç no ha pogut col·locar. Sense `ortools` no es fa res.
-    _SOLVER_REPAIR_TIME_LIMIT_S = 20.0
+    _SOLVER_REPAIR_TIME_LIMIT_S = 30.0
 
     def __init__(self, placement_strategy: Optional[PlacementStrategy] = None, scorer: Optional[ProposalScorer] = None) -> None:
         self._placement_strategy = placement_strategy or GreedyPlacementStrategy()

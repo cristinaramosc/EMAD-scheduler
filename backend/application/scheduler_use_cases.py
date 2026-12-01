@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import time as _time
 import zlib
+from contextlib import contextmanager
 from datetime import datetime, time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -202,6 +203,10 @@ class SchedulerUseCases:
         return engine.validate(schedule)
 
     def generate_proposals(self, requirement_ids: List[str]) -> Dict[str, Any]:
+        with self._frozen_configuration():
+            return self._generate_proposals(requirement_ids)
+
+    def _generate_proposals(self, requirement_ids: List[str]) -> Dict[str, Any]:
         if not requirement_ids:
             if self._academic_data_repo is not None and self._academic_data_repo.active_teaching_assignments():
                 return self.generate_proposals_from_academic_data()
@@ -2480,7 +2485,27 @@ class SchedulerUseCases:
         schedule.configuration = self._build_configuration()
         return schedule
 
+    @contextmanager
+    def _frozen_configuration(self):
+        """Durant una generació les restriccions no canvien: la configuració de
+        validació es calcula un sol cop (abans es recalculava milers de vegades,
+        copiant les restriccions cada cop)."""
+        self._frozen_depth = getattr(self, "_frozen_depth", 0) + 1
+        try:
+            yield
+        finally:
+            self._frozen_depth -= 1
+            if self._frozen_depth == 0:
+                self._frozen_config = None
+
     def _build_configuration(self) -> Dict[str, Any]:
+        if getattr(self, "_frozen_depth", 0) > 0:
+            if getattr(self, "_frozen_config", None) is None:
+                self._frozen_config = self._compute_configuration()
+            return dict(self._frozen_config)
+        return self._compute_configuration()
+
+    def _compute_configuration(self) -> Dict[str, Any]:
         group_restrictions = self._academic_data_repo.active_group_restrictions()
         hour_names = self._time_labels.get("hour_names", [])
         return {
@@ -2810,6 +2835,44 @@ class SchedulerUseCases:
     _MORNING_BREAK_GROUPS = {"1r apgi", "2n apgi", "pfi", "1r com", "2n com"}
     _AFTERNOON_BREAK_GROUPS = {"comú", "gp", "gi"}
 
+    def _chain_shift_is_safe(
+        self,
+        activities: List[Activity],
+        to_shift: List[Activity],
+        hour_names: List[str],
+        hour_index: Dict[str, int],
+    ) -> bool:
+        """Desplaçar 30 min més tard `to_shift` no xoca amb cap professor, aula ni
+        franja no disponible d'un professor (només cal mirar la franja nova que ocupa
+        cada classe, la de just després de l'última)."""
+        shifted = {id(activity) for activity in to_shift}
+        unavailable: Dict[str, set] = {}
+        if self._academic_data_repo is not None:
+            for record in self._academic_data_repo.active_teacher_restrictions():
+                name = str(record.get("teacher") or "").strip().casefold()
+                unavailable[name] = {str(slot).replace("-", " ").strip() for slot in record.get("unavailable_slots") or []}
+
+        def teachers_of(activity: Activity) -> set:
+            return {name.strip().casefold() for name in str(activity.teacher or "").split(",") if name.strip()}
+
+        for activity in to_shift:
+            new_slot = hour_index[activity.start] + max(activity.duration or 1, 1)
+            if new_slot >= len(hour_names):
+                return False
+            teachers = teachers_of(activity)
+            label = f"{activity.day} {hour_names[new_slot]}"
+            if any(label in unavailable.get(name, set()) for name in teachers):
+                return False
+            for other in activities:
+                if id(other) in shifted or other.day != activity.day or other.start not in hour_index:
+                    continue
+                first = hour_index[other.start]
+                if not first <= new_slot < first + max(other.duration or 1, 1):
+                    continue
+                if teachers & teachers_of(other) or (activity.room and activity.room == other.room):
+                    return False
+        return True
+
     def _insert_default_group_breaks(self, activities: List[Activity]) -> List[Activity]:
         """Obre un buit de 30 min (descans flexible) en dies marcats a la
         restricció del grup (`break_days`), desplaçant les classes
@@ -2877,9 +2940,7 @@ class SchedulerUseCases:
                 for activity in span_activities:
                     activity_start = hour_index[activity.start]
                     activity_end = activity_start + max(activity.duration or 1, 1)
-                    if activity_start < insertion_idx < activity_end or (
-                        activity.fixed and activity_start == insertion_idx
-                    ):
+                    if activity_start < insertion_idx < activity_end:
                         covering.append(activity_end)
                 if covering:
                     insertion_idx = max(covering)
@@ -2893,17 +2954,6 @@ class SchedulerUseCases:
                 if already_free:
                     break
 
-                fixed_after = [
-                    activity
-                    for activity in span_activities
-                    if activity.fixed and hour_index[activity.start] >= insertion_idx
-                ]
-                if fixed_after:
-                    insertion_idx = max(
-                        hour_index[activity.start] + max(activity.duration or 1, 1)
-                        for activity in fixed_after
-                    )
-                    continue
                 break
 
             if insertion_idx > window_end_idx or insertion_idx >= len(hour_names):
@@ -2921,10 +2971,12 @@ class SchedulerUseCases:
                 key=lambda a: hour_index[a.start],
                 reverse=True,
             )
-            if any(activity.fixed for activity in to_shift):
-                continue
             if any(hour_index[a.start] + 1 + (a.duration or 1) > len(hour_names) for a in to_shift):
                 continue  # desplaçar-les faria sortir del graella; es queda sense descans
+            # Com al botó «Descans» manual, també es poden desplaçar 30 min les
+            # classes fixes, sempre que no xoquin amb cap professor ni aula.
+            if not self._chain_shift_is_safe(activities, to_shift, hour_names, hour_index):
+                continue
 
             for a in to_shift:
                 a.start = hour_names[hour_index[a.start] + 1]

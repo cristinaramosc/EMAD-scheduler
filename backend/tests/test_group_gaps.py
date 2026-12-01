@@ -117,3 +117,52 @@ def test_a_pfi_day_with_three_hours_in_a_row_gets_a_missing_break_warning():
     assert use_cases._missing_break_warnings(with_break) == []
     assert use_cases._missing_break_warnings(short_day) == []
     assert use_cases._missing_break_warnings(other_group) == []  # només PFI ha de tenir descans
+
+
+def _pfi_monday(other=None):
+    activities = [
+        Activity(id=1, teacher="Judit", subject="PFI Tutoria", group="PFI", room="A", day="Dilluns", start="8:30", duration=2, fixed=True),
+        Activity(id=2, teacher="Imma", subject="MFG1", group="PFI", room="B", day="Dilluns", start="9:30", duration=4),
+        Activity(id=3, teacher="Joan Carles, Judit", subject="PFI Taller", group="PFI", room="Taller", day="Dilluns", start="11:30", duration=6, fixed=True),
+    ]
+    return activities + ([other] if other else [])
+
+
+def _breaks_use_cases():
+    use_cases = _use_cases()
+    use_cases._academic_data_repo = None
+    use_cases._time_labels = {"day_names": ["Dilluns"], "hour_names": HOURS}
+    return use_cases
+
+
+def test_the_default_pfi_break_can_shift_a_fixed_class_by_half_an_hour():
+    activities = _pfi_monday()
+
+    _breaks_use_cases()._insert_default_group_breaks(activities)
+
+    starts = {activity.id: activity.start for activity in activities}
+    assert starts == {1: "8:30", 2: "10:00", 3: "12:00"}  # forat de 9:30 a 10:00; el Taller fix baixa 30 min
+
+
+def test_the_default_pfi_break_does_not_shift_a_class_into_a_teacher_conflict():
+    other = Activity(id=4, teacher="Judit", subject="Altres", group="GP", room="C", day="Dilluns", start="14:30", duration=2)
+    activities = _pfi_monday(other)
+
+    _breaks_use_cases()._insert_default_group_breaks(activities)
+
+    assert {activity.id: activity.start for activity in activities} == {1: "8:30", 2: "9:30", 3: "11:30", 4: "14:30"}
+
+
+def test_the_validation_configuration_is_computed_once_per_generation():
+    use_cases = _use_cases()
+    calls = []
+    use_cases._compute_configuration = lambda: calls.append(1) or {"day_names": ["Dilluns"]}
+
+    with use_cases._frozen_configuration():
+        first = use_cases._build_configuration()
+        first["day_names"] = ["mutat"]  # una còpia: no pot afectar la següent crida
+        second = use_cases._build_configuration()
+    third = use_cases._build_configuration()  # fora de la generació es torna a calcular
+
+    assert second == {"day_names": ["Dilluns"]}
+    assert len(calls) == 2 and third == {"day_names": ["Dilluns"]}

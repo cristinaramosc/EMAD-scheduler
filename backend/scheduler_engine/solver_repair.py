@@ -28,7 +28,10 @@ simplement se salten.
 """
 from __future__ import annotations
 
+import functools
 import os
+import threading
+import time
 from collections import defaultdict
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -57,10 +60,12 @@ _LUNCH_GAP_EXCEPTIONS = {("1r com", "dimecres")}
 # Es persegueix amb molt de pes (no és una condició dura: no sempre hi cap).
 _BREAK_GROUPS = {"pfi"}
 _BREAK_MIN_DAY_SLOTS = 6
+_STALL_S = 6.0  # segons sense millorar (amb el voraç ja igualat) abans d'aturar la cerca
 _WEIGHT_BREAK = 4000  # per dia amb descans: més que una parella 1Q/2Q i que una consecutiva
 # Les parelles pesen molt més que l'hora: primer unir, després començar aviat.
 _WEIGHT_CONSECUTIVE = 1000
 _WEIGHT_QUARTER = 3000
+_WEIGHT_START_PHASE1 = 0  # 0 = només a la passada de polit; >0 = també a la fase principal
 _WEIGHT_SEMESTER_START = 10  # per franja de 30 min que un grup tarda a començar, en cada quadrimestre
 _WEIGHT_LATENESS = 1  # per franja de 30 min d'inici tardà, per bloc
 _POLISH_TIME_S = 3.0  # temps màxim de la passada que avança l'hora d'inici
@@ -527,8 +532,14 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
         pair_terms.append(_WEIGHT_QUARTER * aligned)
 
     late_terms = [_WEIGHT_LATENESS * s_ * v for (_i, _k, _j, _d, s_, _du, v) in xs if s_ > 0]
-    if pair_terms or break_terms:
-        m.Maximize(sum(pair_terms) + sum(break_terms))
+    start_terms = None
+    if _WEIGHT_START_PHASE1 > 0:
+        # L'inici de dia per quadrimestre també es optimitza ja a la fase 1.
+        start_terms = _semester_start_terms(m, xs, infos, periods, days)
+    if pair_terms or break_terms or start_terms:
+        m.Maximize(
+            sum(pair_terms) + sum(break_terms) - _WEIGHT_START_PHASE1 * sum(start_terms or [])
+        )
 
     # --- blocs fixats a la posició que ja tenien al voraç -------------------------
     by_block = defaultdict(list)
@@ -542,7 +553,8 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = float(time_limit_s)
     solver.parameters.num_workers = max(1, min(4, os.cpu_count() or 1))
-    status = solver.Solve(m)
+    max_pair_score = _WEIGHT_CONSECUTIVE * len(consecutive_pairs) + _WEIGHT_QUARTER * len(quarter_pairs)
+    status = _stall_stopper_class()(solver, pair_terms, max_pair_score).solve(m)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return None, 0, False
     placements = [
@@ -562,7 +574,8 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             m.Add(sum(pair_terms) >= score)
         if break_terms:
             m.Add(sum(break_terms) >= breaks_made)
-        start_terms = _semester_start_terms(m, xs, infos, periods, days)
+        if start_terms is None:
+            start_terms = _semester_start_terms(m, xs, infos, periods, days)
         m.Minimize(sum(late_terms) + _WEIGHT_SEMESTER_START * sum(start_terms))
         solver2 = cp_model.CpSolver()
         solver2.parameters.max_time_in_seconds = float(polish_limit_s)
@@ -575,6 +588,58 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             ]
             score = sum(solver2.Value(term) for term in pair_terms)
     return placements, score, True
+
+
+@functools.lru_cache(maxsize=1)
+def _stall_stopper_class():
+    """La classe es crea quan cal perquè OR-Tools és opcional (import mandrós)."""
+    from ortools.sat.python import cp_model
+
+    class _StallStopper(cp_model.CpSolverSolutionCallback):
+        """Atura la cerca quan fa `_STALL_S` segons que no millora i ja es compleixen
+        totes les parelles (només queda per millorar el que sigui secundari, com els
+        descansos). Demostrar que no es pot millorar més pot tardar tot el temps
+        disponible sense canviar res (sobretot amb els descansos, que no sempre hi caben).
+        Un fil vigilant crida `StopSearch` perquè la cerca pot estar molt de temps
+        sense trobar cap solució nova (i, per tant, sense cridar el callback)."""
+
+        def __init__(self, solver, pair_terms, max_pair_score):
+            super().__init__()
+            self._solver = solver
+            self._pair_terms = pair_terms
+            self._max_pair_score = max_pair_score
+            self._best = None
+            self._acceptable = False
+            self._last_improvement = time.perf_counter()
+            self._done = threading.Event()
+            self._started = self._last_improvement
+
+        def on_solution_callback(self):
+            value = self.ObjectiveValue()
+            if self._best is None or value > self._best:
+                self._best = value
+                self._last_improvement = time.perf_counter()
+                pair_score = sum(self.Value(term) for term in self._pair_terms)
+                self._acceptable = pair_score >= self._max_pair_score
+                if os.environ.get("EMAD_SOLVER_DEBUG"):
+                    print(f"  [solver] t={self._last_improvement - self._started:5.1f}s obj={value:.0f} parelles={pair_score}")
+
+        def _watch(self):
+            while not self._done.wait(0.5):
+                if self._acceptable and time.perf_counter() - self._last_improvement >= _STALL_S:
+                    self._solver.StopSearch()
+                    return
+
+        def solve(self, model):
+            watcher = threading.Thread(target=self._watch, daemon=True)
+            watcher.start()
+            try:
+                return self._solver.Solve(model, self)
+            finally:
+                self._done.set()
+                watcher.join(timeout=1.0)
+
+    return _StallStopper
 
 
 def _semester_start_terms(m, xs, infos, periods, days):
