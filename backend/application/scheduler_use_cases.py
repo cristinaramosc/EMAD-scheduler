@@ -449,6 +449,9 @@ class SchedulerUseCases:
             # no crea cap conflicte nou.
             self._center_unequal_quarter_pairs(proposal.activities)
             self._spread_group_days(proposal.activities, assignments)
+            # Els ajustos anteriors poden desfer o fer inútil el pati: es torna a
+            # comprovar al final (només actua en dies amb més de 4 h seguides).
+            self._insert_default_group_breaks(proposal.activities)
             proposal.conflicts = self._scheduler_engine.validate(self._build_schedule(list(proposal.activities)))
         preferred_by_assignment: Dict[tuple, set] = {}
         for assignment in assignments:
@@ -1640,6 +1643,7 @@ class SchedulerUseCases:
         keyed = [
             (
                 (
+                    0 if requirement.preferred_rooms else 1,  # amb aula assignada (Taller) primer
                     requirement.priority,
                     available_days(requirement),
                     -joint_groups(requirement),
@@ -1903,6 +1907,10 @@ class SchedulerUseCases:
                 restriction.get("preferred_availability") or [], day_names, hour_names
             ):
                 add_blocked_activity(group_id=group, slot_label=slot_label, constraint="group_not_available")
+            # Un descans desat és una franja ocupada del grup: ni el generador, ni
+            # la compactació ni els moviments manuals hi poden posar una classe.
+            for slot in restriction.get("break_slots") or []:
+                add_blocked_activity(group_id=group, slot_label=str(slot), constraint="group_break")
 
         return blocked
 
@@ -2522,7 +2530,50 @@ class SchedulerUseCases:
             "teacher_max_days_constraints": self._build_teacher_max_days_constraints(
                 self._academic_data_repo.active_teacher_restrictions()
             ),
+            # Parelles "Consecutiva amb": exceptuades de la regla "una assignatura
+            # no es repeteix el mateix dia al grup".
+            "consecutive_pairs": self._consecutive_pairs_configuration(),
+            # Descansos de grup (forats de 30 min): cap classe no els pot trepitjar.
+            "group_break_slots": self._collect_group_break_slots(group_restrictions),
         }
+
+    def _consecutive_pairs_configuration(self) -> List[Dict[str, Any]]:
+        if not self._academic_data_repo:
+            return []
+        assignments = self._academic_data_repo.active_canonical_assignments()
+        return [
+            {
+                "a": (
+                    str(first.get("subject") or "").strip(),
+                    str(first.get("group") or "").strip(),
+                    str(first.get("teacher") or "").strip(),
+                ),
+                "b": (
+                    str(second.get("subject") or "").strip(),
+                    str(second.get("group") or "").strip(),
+                    str(second.get("teacher") or "").strip(),
+                ),
+            }
+            for first, second in self._resolve_consecutive_pairs(assignments)
+        ]
+
+    def _collect_group_break_slots(self, group_restrictions: List[Dict[str, Any]]) -> Dict[str, set]:
+        """{grup (minúscules): {(índex de dia, índex de franja), ...}} amb els
+        descansos desats a les restriccions de grup (`break_slots`)."""
+        day_index = {str(name).strip().casefold(): i for i, name in enumerate(self._time_labels.get("day_names", []))}
+        hour_index = {str(name).strip().casefold(): i for i, name in enumerate(self._time_labels.get("hour_names", []))}
+        result: Dict[str, set] = {}
+        for restriction in group_restrictions:
+            group = str(restriction.get("group") or "").strip().casefold()
+            if not group:
+                continue
+            for slot in restriction.get("break_slots") or []:
+                day_label, _, hour_label = str(slot).strip().rpartition(" ")
+                day = day_index.get(day_label.strip().casefold())
+                hour = hour_index.get(hour_label.strip().casefold())
+                if day is not None and hour is not None:
+                    result.setdefault(group, set()).add((day, hour))
+        return result
 
     def _load_snapshot(self) -> WorkingTimetableSnapshot:
         if self._working_timetable_repo is None:
@@ -2568,7 +2619,11 @@ class SchedulerUseCases:
                     for item in self._academic_data_repo.active_teacher_restrictions()
                 ),
                 tuple(
-                    (str(item.get("group")), tuple(item.get("unavailable_slots") or ()))
+                    (
+                        str(item.get("group")),
+                        tuple(item.get("unavailable_slots") or ()),
+                        tuple(item.get("break_slots") or ()),
+                    )
                     for item in self._academic_data_repo.active_group_restrictions()
                 ),
             )
@@ -2834,6 +2889,9 @@ class SchedulerUseCases:
 
     _MORNING_BREAK_GROUPS = {"1r apgi", "2n apgi", "pfi", "1r com", "2n com"}
     _AFTERNOON_BREAK_GROUPS = {"comú", "gp", "gi"}
+    # Grups que sempre han de tenir pati si el dia té més de 4 h seguides de classe.
+    _AUTO_BREAK_GROUPS = {"pfi", "1r apgi", "1r com"}
+    _AUTO_BREAK_MIN_RUN_SLOTS = 9  # més de 4 h = més de 8 franges de 30 min
 
     def _chain_shift_is_safe(
         self,
@@ -2888,6 +2946,17 @@ class SchedulerUseCases:
             if activity.group and activity.day in day_index and activity.start in hour_index:
                 by_group_day.setdefault((activity.group, activity.day), []).append(activity)
 
+        # Cada pati es valida pel seu compte: si desplaçar les classes crea un
+        # conflicte nou, només es desfà aquell dia (no tots els canvis).
+        engine = getattr(self, "_scheduler_engine", None)
+
+        def validated_keys() -> set:
+            if engine is None:
+                return set()
+            return {self._conflict_key(c) for c in engine.validate(self._build_schedule(list(activities)))}
+
+        baseline_keys = validated_keys()
+
         exception_slots_by_group: Dict[str, set] = {}
         break_days_by_group: Dict[str, set] = {}
         if self._academic_data_repo is not None:
@@ -2900,7 +2969,7 @@ class SchedulerUseCases:
             group_key = (group or "").strip().lower()
             if day in break_days_by_group.get(group_key, set()):
                 continue
-            if group_key != "pfi" and day not in break_days_by_group.get(group_key, set()):
+            if group_key not in self._AUTO_BREAK_GROUPS:
                 continue
 
             exceptions = exception_slots_by_group.get(group_key, set())
@@ -2922,6 +2991,23 @@ class SchedulerUseCases:
             day_start_idx = min(start_indices)
             day_end_idx = max(end_indices)
 
+            # Només cal pati si hi ha més de 4 h de classe seguides.
+            occupied = sorted({i for a in span_activities
+                               for i in range(hour_index[a.start], hour_index[a.start] + max(a.duration or 1, 1))})
+            runs, run_start, previous = [], None, None
+            for i in occupied:
+                if run_start is None:
+                    run_start = i
+                elif i != previous + 1:
+                    runs.append((run_start, previous + 1))
+                    run_start = i
+                previous = i
+            if run_start is not None:
+                runs.append((run_start, previous + 1))
+            longest = max(runs, key=lambda r: r[1] - r[0])
+            if longest[1] - longest[0] < self._AUTO_BREAK_MIN_RUN_SLOTS:
+                continue
+
             window_start_idx = day_start_idx + 2  # 1h després de començar
             window_end_idx = day_end_idx - 3  # 1h30 abans d'acabar
 
@@ -2934,37 +3020,19 @@ class SchedulerUseCases:
             if window_start_idx > window_end_idx or window_start_idx >= len(hour_names):
                 continue  # no hi ha prou marge aquell dia
 
-            insertion_idx = window_start_idx
-            while insertion_idx <= window_end_idx:
-                covering = []
-                for activity in span_activities:
-                    activity_start = hour_index[activity.start]
-                    activity_end = activity_start + max(activity.duration or 1, 1)
-                    if activity_start < insertion_idx < activity_end:
-                        covering.append(activity_end)
-                if covering:
-                    insertion_idx = max(covering)
-                    continue
-
-                already_free = not any(
-                    hour_index[activity.start] <= insertion_idx
-                    < hour_index[activity.start] + max(activity.duration or 1, 1)
-                    for activity in span_activities
-                )
-                if already_free:
-                    break
-
-                break
-
-            if insertion_idx > window_end_idx or insertion_idx >= len(hour_names):
-                continue  # no es pot obrir el descans sense moure classes fixes
-
-            if not any(
-                hour_index[activity.start] <= insertion_idx
-                < hour_index[activity.start] + max(activity.duration or 1, 1)
-                for activity in span_activities
-            ):
-                continue  # ja hi ha una franja lliure dins la finestra
+            # El pati s'obre en una frontera entre dues classes (mai a mig d'una
+            # classe), dins la finestra permesa i el més a prop possible del
+            # mig de la tirada seguida més llarga.
+            middle = (longest[0] + longest[1]) / 2
+            boundaries = [
+                hour_index[a.start]
+                for a in span_activities
+                if max(window_start_idx, longest[0] + 1) <= hour_index[a.start] <= min(window_end_idx, longest[1] - 1)
+                and any(hour_index[o.start] + max(o.duration or 1, 1) == hour_index[a.start] for o in span_activities)
+            ]
+            if not boundaries:
+                continue  # no es pot obrir el pati sense tallar una classe
+            insertion_idx = min(boundaries, key=lambda idx: (abs(idx - middle), idx))
 
             to_shift = sorted(
                 (activity for activity in span_activities if hour_index[activity.start] >= insertion_idx),
@@ -2978,10 +3046,15 @@ class SchedulerUseCases:
             if not self._chain_shift_is_safe(activities, to_shift, hour_names, hour_index):
                 continue
 
+            previous_starts = [(a, a.start) for a in to_shift]
             for a in to_shift:
                 a.start = hour_names[hour_index[a.start] + 1]
+            if engine is not None and validated_keys() - baseline_keys:
+                for a, start in previous_starts:
+                    a.start = start
 
         return activities
+
 
     def compact_active_schedule(self) -> Dict[str, Any]:
         """Elimina els forats de l'horari actiu ('sense buits')."""

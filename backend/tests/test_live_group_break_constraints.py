@@ -202,11 +202,13 @@ def test_toggle_group_break_shifts_two_consecutive_rounds_atomically():
     assert starts == {1: "8:00", 2: "9:30", 3: "10:30", 4: "11:30"}
 
 
-def _class(activity_id, start, duration, subject="Mat", group="1A", teacher=None, room=None):
+def _class(activity_id, start, duration, subject=None, group="1A", teacher=None, room=None):
+    # Una assignatura no es pot repetir el mateix dia al mateix grup: cada classe
+    # de prova té el seu propi nom (Mat1, Mat2...).
     return {
         "id": activity_id,
         "teacher": teacher or f"T{activity_id}",
-        "subject": subject,
+        "subject": subject or f"Mat{activity_id}",
         "group": group,
         "room": room or f"R{activity_id}",
         "day": "Monday",

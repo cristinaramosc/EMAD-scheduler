@@ -45,6 +45,10 @@ class AvailabilityConstraint(Constraint):
             return []
 
         indexed = _index_blocked(blocked)
+        break_slots = {
+            str(name).strip().casefold(): set(slots)
+            for name, slots in (configuration.get("group_break_slots") or {}).items()
+        }
         day_index = {name: position for position, name in enumerate(day_names)}
         hour_index = {name: position for position, name in enumerate(hour_names)}
         conflicts: List[Conflict] = []
@@ -100,7 +104,21 @@ class AvailabilityConstraint(Constraint):
                         )
                     )
             for group in group_names(activity.group) if is_class else ():
-                if covered & indexed["group"].get(group, set()):
+                if covered & break_slots.get(group, set()):
+                    conflicts.append(
+                        Conflict(
+                            type="group_break",
+                            message=(
+                                f"El grup '{group}' té un descans {activity.day} a les {activity.start}: "
+                                f"no s'hi pot posar {activity.subject}."
+                            ),
+                            day=activity.day,
+                            start=activity.start,
+                            activities=[activity.id],
+                            data={"group": group},
+                        )
+                    )
+                elif covered & indexed["group"].get(group, set()):
                     conflicts.append(
                         Conflict(
                             type="group_unavailable",

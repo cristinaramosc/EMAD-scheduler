@@ -1,0 +1,145 @@
+"""Una assignatura no es pot repetir el mateix dia al mateix grup.
+
+Fins ara aquesta regla només la feia complir el col·locador voraç
+(`GreedyPlacementStrategy._group_same_subject_day_conflict_exists`). El motor
+de validació i el solver (OR-Tools) no la coneixien, així que qualsevol pas
+posterior (moviments manuals, compactació, reparació amb solver, acceptar una
+proposta...) podia deixar la mateixa assignatura dues vegades el mateix dia
+(per exemple a 2n COM) sense cap avís.
+
+Excepcions (les mateixes que ja té el col·locador):
+- parelles 1Q/2Q vàlides;
+- parelles declarades a la columna "Consecutiva amb";
+- grups desdoblats amb professor diferent;
+- dues classes amb "Horari fix" (decisió explícita de l'usuari).
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+try:
+    from backend.scheduler_engine.constraints.base import Constraint
+    from backend.scheduler_engine.models import Conflict
+    from backend.scheduler_engine.quarter_utils import (
+        group_names,
+        is_valid_quarter_pair,
+        normalize_group_name,
+        parent_and_quarter,
+    )
+    from backend.scheduler_engine.subject_utils import is_non_class_subject, is_non_lective_tutoria
+except ModuleNotFoundError:  # pragma: no cover
+    from scheduler_engine.constraints.base import Constraint
+    from scheduler_engine.models import Conflict
+    from scheduler_engine.quarter_utils import (
+        group_names,
+        is_valid_quarter_pair,
+        normalize_group_name,
+        parent_and_quarter,
+    )
+    from scheduler_engine.subject_utils import is_non_class_subject, is_non_lective_tutoria
+
+
+def _key(subject: Any, group: Any, teacher: Any) -> Tuple[str, str, str]:
+    return (
+        str(subject or "").strip().casefold(),
+        str(group or "").strip().casefold(),
+        str(teacher or "").strip().casefold(),
+    )
+
+
+def declared_pair_keys(configuration: Optional[Dict[str, Any]]) -> Set[frozenset]:
+    """Parelles (assignatura, grup, professor) declarades a "Consecutiva amb"."""
+    pairs: Set[frozenset] = set()
+    for pair in (configuration or {}).get("consecutive_pairs") or []:
+        first, second = _key(*pair["a"]), _key(*pair["b"])
+        if first != second:
+            pairs.add(frozenset({first, second}))
+    return pairs
+
+
+def is_declared_pair(pairs: Set[frozenset], first: Tuple[str, str, str], second: Tuple[str, str, str]) -> bool:
+    return bool(pairs) and frozenset({first, second}) in pairs
+
+
+def individual_groups(group: Optional[str], subject: Optional[str]) -> Tuple[str, ...]:
+    parent, _ = parent_and_quarter(group, subject)
+    return group_names(parent) or ((parent,) if parent else ())
+
+
+class GroupSameSubjectDayConstraint(Constraint):
+    """Cap grup pot tenir la mateixa assignatura més d'una vegada el mateix dia."""
+
+    def validate(self, schedule) -> List[Conflict]:
+        configuration = getattr(schedule, "configuration", None) or {}
+        pairs = declared_pair_keys(configuration)
+        split_groups = {normalize_group_name(name) for name in configuration.get("split_groups") or ()}
+
+        buckets: Dict[Tuple[str, str, str], List[Any]] = {}
+        for activity in schedule.all():
+            if not (activity.group and activity.day and activity.start and activity.subject):
+                continue
+            if is_non_class_subject(activity.subject) or is_non_lective_tutoria(activity.subject, activity.group):
+                continue
+            subject_key = normalize_group_name(activity.subject)
+            for name in individual_groups(activity.group, activity.subject):
+                buckets.setdefault((name, activity.day, subject_key), []).append(activity)
+
+        conflicts: List[Conflict] = []
+        reported: Set[Tuple[int, int]] = set()
+        for (name, day, _subject), items in buckets.items():
+            if len(items) < 2:
+                continue
+            items = sorted(items, key=lambda item: (self._minutes(item.start), item.id))
+            first = items[0]
+            label = next((item.group for item in items if str(item.group).strip().casefold() == name), name)
+            for other in items[1:]:
+                if self._exempt(first, other, pairs, split_groups, name):
+                    continue
+                pair_id = (min(first.id, other.id), max(first.id, other.id))
+                if pair_id in reported:
+                    continue
+                reported.add(pair_id)
+                conflicts.append(
+                    Conflict(
+                        type="group_same_subject_day",
+                        message=(
+                            f"El grup '{label}' ja té l'assignatura '{other.subject}' el {day} "
+                            f"(a les {first.start} i a les {other.start}): una assignatura no es pot "
+                            "repetir el mateix dia."
+                        ),
+                        day=day,
+                        start=other.start,
+                        activities=[first.id, other.id],
+                        data={"group": name, "subject": other.subject},
+                    )
+                )
+        return conflicts
+
+    @staticmethod
+    def _exempt(first, other, pairs: Set[frozenset], split_groups: Set[str], group_name: str) -> bool:
+        if is_valid_quarter_pair(first.group, first.subject, other.group, other.subject):
+            return True
+        if is_declared_pair(
+            pairs,
+            _key(first.subject, first.group, first.teacher),
+            _key(other.subject, other.group, other.teacher),
+        ):
+            return True
+        if getattr(first, "fixed", False) and getattr(other, "fixed", False):
+            return True
+        if normalize_group_name(group_name) in split_groups:
+            first_teacher = str(first.teacher or "").strip().casefold()
+            other_teacher = str(other.teacher or "").strip().casefold()
+            if first_teacher and other_teacher and first_teacher != other_teacher:
+                return True
+        return False
+
+    @staticmethod
+    def _minutes(value: Any) -> int:
+        text = str(value or "")
+        hours, _, minutes = text.partition(":")
+        try:
+            return int(hours) * 60 + int(minutes or 0)
+        except ValueError:
+            return 0

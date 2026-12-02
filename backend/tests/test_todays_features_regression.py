@@ -61,14 +61,15 @@ def test_consecutive_assignment_targets_subject_and_teacher():
     use_cases = SchedulerUseCases.__new__(SchedulerUseCases)
     use_cases._academic_data_repo = AcademicDataRepository()
     use_cases._time_labels = {
-        "day_names": ["Dilluns"],
+        "day_names": ["Dilluns", "Dimarts"],
         "hour_names": [f"{8 + index // 2}:{'00' if index % 2 == 0 else '30'}" for index in range(20)],
     }
-    use_cases._school_calendar = SchoolCalendar(days=[0], periods_per_day=20)
+    use_cases._school_calendar = SchoolCalendar(days=[0, 1], periods_per_day=20)
     use_cases._scheduler_engine = SchedulerEngine()
 
     activities = [
-        Activity(1, "Eli", "GPP", "2n COM", "", "Dilluns", "10:00", 2),
+        # Una assignatura no es repeteix el mateix dia al grup: la GPP d'Eli va un altre dia.
+        Activity(1, "Eli", "GPP", "2n COM", "", "Dimarts", "10:00", 2),
         Activity(2, "Jordi", "GPP", "2n COM", "", "Dilluns", "13:00", 2),
         Activity(3, "Bego", "FOL", "2n COM", "", "Dilluns", "8:00", 2),
     ]
@@ -638,8 +639,9 @@ def test_pfi_tutoria_counts_as_lective_when_placing_mandatory_pfi_break():
 
     result = uc._insert_default_group_breaks(activities)
 
+    # 5 h seguides (la tutoria de PFI és lectiva): pati cap al mig, abans de M3
     assert result[0].start == "8:00"
-    assert result[1].start == "9:30"
+    assert result[1].start == "9:00"
     assert result[2].start == "11:30"
 
 

@@ -280,7 +280,11 @@ class SchedulerGenerator:
                 str(requirement.group_id or "").strip().casefold(),
                 ", ".join(name.casefold() for name in teacher_names(requirement.teacher_id)),
             )
-            return (0 if key in consecutive_keys else 1, requirement.priority)
+            return (
+                0 if key in consecutive_keys else 1,
+                0 if requirement.preferred_rooms else 1,  # amb aula assignada (Taller) primer
+                requirement.priority,
+            )
 
         return sorted(requirements, key=sort_key)
 
@@ -515,7 +519,35 @@ class SchedulerGenerator:
                 )
             )
 
-        proposal = self._build_proposal(scheduled_activities, [], "phase-1", context)
+        # Requeriments que el solver ha deixat fora perquè no tenen cap franja
+        # vàlida possible: es conserven els seus avisos del voraç.
+        placed_indexes = {index for index, _order, _duration, _day, _period in placements}
+        carried_warnings: List[Any] = []
+        for index, requirement in enumerate(requirements):
+            if index in placed_indexes:
+                continue
+            label = (str(requirement.subject_id), teacher_label(requirement.teacher_id), str(requirement.group_id))
+            found = [
+                warning
+                for warning in ((best.warnings if best is not None else []) or [])
+                if isinstance(warning, dict)
+                and (str(warning.get("subject")), str(warning.get("teacher")), str(warning.get("group"))) == label
+            ]
+            if not found:
+                found = [
+                    {
+                        "id": requirement.id,
+                        "label": f"No s'ha pogut col·locar {' · '.join(label)}",
+                        "subject": label[0],
+                        "teacher": label[1],
+                        "group": label[2],
+                        "reason": "No s'ha pogut col·locar.",
+                        "constraints": ["No s'ha trobat cap franja vàlida per col·locar aquesta activitat."],
+                    }
+                ]
+            carried_warnings.extend(found)
+
+        proposal = self._build_proposal(scheduled_activities, carried_warnings, "phase-1", context)
         proposal.conflicts = self._detect_conflicts(proposal)
         breakdown = self._scorer.calculate(proposal, context)
         proposal.score = breakdown.total_score
@@ -854,6 +886,7 @@ class SchedulerGenerator:
             key=lambda block: (
                 0 if getattr(block, "fixed", False) else 1,
                 0 if block.id in getattr(self, "_consecutive_block_ids", ()) else 1,
+                0 if getattr(block, "preferred_room_id", None) else 1,  # amb aula assignada primer
                 int((block.metadata or {}).get("priority") or 2),
             ),
         )

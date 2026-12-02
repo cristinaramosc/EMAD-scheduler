@@ -12,6 +12,8 @@ Regles modelades (les mateixes que el col·locador i el validador):
   - un professor / grup no pot fer dues coses alhora (excepte parelles 1Q/2Q)
   - una aula no pot acollir dues activitats alhora
   - distribucions de sessions permeses per assignatura, en dies diferents
+  - una assignatura no es repeteix el mateix dia al mateix grup (excepte 1Q/2Q,
+    parelles "Consecutiva amb" i grups desdoblats amb professor diferent)
   - màxim de dies per professor i per grup
   - forats de grup (màx. 1 franja buida al dia; només 1r COM dimecres pot tenir un forat més llarg, pel dinar)
   - assignatures compartides GI+GP a l'inici o al final del dia
@@ -44,8 +46,15 @@ except ModuleNotFoundError:  # pragma: no cover
 
 from .models import GenerationContext
 from .placement_strategy import GreedyPlacementStrategy
-from .quarter_utils import group_names, parent_and_quarter, quarter_pair_indexes
-from .subject_utils import is_non_class_subject
+from .constraints.group_same_subject_day import declared_pair_keys, is_declared_pair
+from .quarter_utils import (
+    group_names,
+    is_valid_quarter_pair,
+    normalize_group_name,
+    parent_and_quarter,
+    quarter_pair_indexes,
+)
+from .subject_utils import is_non_class_subject, is_non_lective_tutoria
 from .teacher_utils import teacher_names
 
 # (índex del requeriment, ordre del bloc (1..n), durada en franges, dia, franja d'inici)
@@ -147,6 +156,9 @@ def solve_requirements(
     consecutive_pairs: Optional[Sequence[Tuple[int, int]]] = None,
 ) -> Optional[List[SolverPlacement]]:
     """Intenta col·locar TOTS els requeriments. Retorna les col·locacions o None.
+
+    Els requeriments sense cap franja vàlida possible (dades impossibles) queden
+    fora de les col·locacions en lloc de fer inviable tot el problema.
 
     `hint` és {(índex requeriment, ordre bloc): (dia, franja)}: la solució
     parcial del voraç. Es conserva tant com sigui possible: primer es fixa tot
@@ -286,6 +298,43 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                 if is_class:
                     group_fixed_class.add((g, act.day, p))
 
+    # Assignatures ja col·locades (fixes) per grup: el mateix dia no s'hi pot repetir.
+    declared = declared_pair_keys(config)
+    split_groups = {normalize_group_name(name) for name in (config.get("split_groups") or ())}
+    placed_same_subject = defaultdict(list)  # (grup, assignatura) -> [(dia, subject, group, teacher)]
+    for act in context.existing_scheduled_activities:
+        act_subject = (act.teaching_block.metadata or {}).get("subject")
+        if (act.metadata or {}).get("synthetic") or not act_subject or is_non_class_subject(act_subject):
+            continue
+        if is_non_lective_tutoria(act_subject, act.group_id):
+            continue
+        for g in group_names(act.group_id):
+            placed_same_subject[(g, normalize_group_name(act_subject))].append(
+                (act.day, act_subject, act.group_id, act.teacher_id)
+            )
+
+    def same_subject_days(requirement, g_names) -> set:
+        subject = requirement.subject_id
+        if not subject or is_non_class_subject(subject) or is_non_lective_tutoria(subject, requirement.group_id):
+            return set()
+        days_taken = set()
+        for g in g_names:
+            for day, other_subject, other_group, other_teacher in placed_same_subject.get(
+                (g, normalize_group_name(subject)), ()
+            ):
+                if is_valid_quarter_pair(requirement.group_id, subject, other_group, other_subject):
+                    continue
+                if is_declared_pair(
+                    declared,
+                    (str(subject).strip().casefold(), str(requirement.group_id or "").strip().casefold(),
+                     str(requirement.teacher_id or "").strip().casefold()),
+                    (str(other_subject).strip().casefold(), str(other_group or "").strip().casefold(),
+                     str(other_teacher or "").strip().casefold()),
+                ):
+                    continue
+                days_taken.add(day)
+        return days_taken
+
     rooms_enabled = bool(config.get("room_constraints_enabled", True))
     room_blocked = set()
     if rooms_enabled:
@@ -333,13 +382,16 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
         if rooms_enabled and getattr(requirement, "preferred_rooms", None):
             room = str(requirement.preferred_rooms[0] or "").strip().casefold()
         infos.append({"dists": dists, "teachers": t_names, "groups": g_names, "klass": klass})
+        subject_days_taken = same_subject_days(requirement, g_names)
         if not dists:
             return None, 0, False
         lits = []
+        possible_lits = 0  # distribucions en què cada bloc té almenys una franja vàlida
         for k, dist in enumerate(dists):
             lit = m.NewBoolVar(f"d_{idx}_{k}")
             lits.append(lit)
             dist_lit[(idx, k)] = lit
+            dist_possible = True
             for j, dur in enumerate(dist):
                 probe = TeachingBlock(
                     id=f"probe-{idx}-{k}-{j}",
@@ -351,6 +403,8 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                 options = []
                 for d in range(days):
                     if fixed_day is not None and d != fixed_day:
+                        continue
+                    if d in subject_days_taken:
                         continue
                     for s in range(periods - dur + 1):
                         if pinned_start is not None and s != pinned_start:
@@ -388,11 +442,54 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                     m.Add(sum(options) == 0).OnlyEnforceIf(lit.Not())
                 else:
                     m.Add(lit == 0)
-        m.Add(sum(lits) == 1)
+                    dist_possible = False
+            if dist_possible:
+                possible_lits += 1
+        if possible_lits:
+            m.Add(sum(lits) == 1)
+        else:
+            # Cap franja vàlida possible (p.ex. professor no disponible a tota la
+            # franja del grup): és un problema de dades, no del repartiment. Es
+            # deixa fora perquè no faci inviable la resta; el generador en
+            # conserva l'avís d'activitat no col·locada.
+            m.Add(sum(lits) == 0)
 
     for (idx, d), vs in by_req_day.items():
         if len(vs) > 1:
             m.Add(sum(vs) <= 1)
+
+    # Una assignatura no es repeteix el mateix dia al mateix grup: dos requeriments
+    # amb el mateix nom i grup no poden caure el mateix dia (llevat de les
+    # excepcions: 1Q/2Q, "Consecutiva amb" i grups desdoblats amb professor diferent).
+    requirements_by_subject = defaultdict(list)
+    for idx, requirement in enumerate(requirements):
+        subject = requirement.subject_id
+        if not subject or is_non_class_subject(subject) or is_non_lective_tutoria(subject, requirement.group_id):
+            continue
+        for g in infos[idx]["groups"]:
+            requirements_by_subject[(g, normalize_group_name(subject))].append(idx)
+    for (g, _subject_key), indexes in requirements_by_subject.items():
+        for position, i in enumerate(indexes):
+            for j in indexes[position + 1:]:
+                first, second = requirements[i], requirements[j]
+                if is_valid_quarter_pair(first.group_id, first.subject_id, second.group_id, second.subject_id):
+                    continue
+                if is_declared_pair(
+                    declared,
+                    (str(first.subject_id).strip().casefold(), str(first.group_id or "").strip().casefold(),
+                     str(first.teacher_id or "").strip().casefold()),
+                    (str(second.subject_id).strip().casefold(), str(second.group_id or "").strip().casefold(),
+                     str(second.teacher_id or "").strip().casefold()),
+                ):
+                    continue
+                if g in split_groups:
+                    teachers_i, teachers_j = set(infos[i]["teachers"]), set(infos[j]["teachers"])
+                    if teachers_i and teachers_j and teachers_i.isdisjoint(teachers_j):
+                        continue
+                for d in range(days):
+                    vs_i, vs_j = by_req_day.get((i, d)), by_req_day.get((j, d))
+                    if vs_i and vs_j:
+                        m.Add(sum(vs_i) + sum(vs_j) <= 1)
 
     for terms in cover.values():
         n, q1, q2 = terms["n"], terms["1q"], terms["2q"]

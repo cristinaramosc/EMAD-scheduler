@@ -141,7 +141,8 @@ def test_the_default_pfi_break_can_shift_a_fixed_class_by_half_an_hour():
     _breaks_use_cases()._insert_default_group_breaks(activities)
 
     starts = {activity.id: activity.start for activity in activities}
-    assert starts == {1: "8:30", 2: "10:00", 3: "12:00"}  # forat de 9:30 a 10:00; el Taller fix baixa 30 min
+    # 6 h seguides: el pati s'obre cap al mig (forat d'11:30 a 12:00) i el Taller fix baixa 30 min
+    assert starts == {1: "8:30", 2: "9:30", 3: "12:00"}
 
 
 def test_the_default_pfi_break_does_not_shift_a_class_into_a_teacher_conflict():

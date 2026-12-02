@@ -569,6 +569,14 @@ class LiveScheduleUseCases:
             break_days = [value for value in break_days if not self._same_day(value, day)]
             break_slots = [slot for slot in break_slots if not self._slot_matches_day(str(slot), day)]
 
+            # El descans ja no ocupa la franja: es desa abans de compactar, perquè
+            # les classes posteriors puguin pujar-hi sense que el validador les
+            # rebutgi per trepitjar-lo.
+            restriction["group"] = restriction.get("group") or group
+            restriction["break_days"] = break_days
+            restriction["break_slots"] = break_slots
+            self._save_group_restriction(restriction)
+
             if removed_idx is not None:
                 # Només compactem si realment hi havia un forat físic obert
                 # en aquesta franja (mode "gap"). Si la franja estava
