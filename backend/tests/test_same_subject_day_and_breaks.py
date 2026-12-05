@@ -316,8 +316,9 @@ def test_solver_does_not_repeat_a_subject_already_placed_that_day():
         existing_scheduled_activities=(placed,),
         configuration={},
     )
-    # Cap dia possible: el requeriment queda fora (el generador en conserva l'avís)
-    assert not solve_requirements([_solver_requirement("b", "Jordi")], only_that_day, time_limit_s=5.0)
+    # Cap dia sense repetir: es col·loca igualment i la infracció es notifica
+    forced = solve_requirements([_solver_requirement("b", "Jordi")], only_that_day, time_limit_s=10.0)
+    assert forced and forced.violations == [("same_subject", "2n COM", "GPP", 0)]
 
     with_second_day = GenerationContext(
         school_calendar=SchoolCalendar(days=[0, 1], periods_per_day=12),
@@ -421,7 +422,8 @@ def test_solver_leaves_out_only_the_requirement_without_any_valid_slot():
     if not solver_available():
         pytest.skip("ortools no instal·lat")
 
-    placed = _placed_class("Tipografia", "GP", "Josep", day=0, first_period=0, duration=4)
+    # Josep ocupat tot el dia: el seu requeriment no té cap franja possible
+    placed = _placed_class("Altra", "1r APGI", "Josep", day=0, first_period=0, duration=12)
     context = GenerationContext(
         school_calendar=SchoolCalendar(days=[0], periods_per_day=12),
         existing_scheduled_activities=(placed,),
@@ -432,3 +434,36 @@ def test_solver_leaves_out_only_the_requirement_without_any_valid_slot():
     placements = solve_requirements([impossible, possible], context, time_limit_s=5.0)
     assert placements is not None
     assert {index for (index, *_rest) in placements} == {1}
+
+
+def test_accepting_a_proposal_is_allowed_when_only_relaxed_rules_are_broken():
+    from types import SimpleNamespace
+
+    from scheduler_engine.models import Conflict
+
+    class _Engine:
+        def __init__(self, conflicts):
+            self._conflicts = conflicts
+            self.loaded = None
+
+        def validate(self, _schedule):
+            return self._conflicts
+
+        def load(self, schedule):
+            self.loaded = schedule
+
+    def accept(conflicts):
+        uc = SchedulerUseCases.__new__(SchedulerUseCases)
+        uc._scheduler_engine = _Engine(conflicts)
+        uc._proposal_store = {"p": SimpleNamespace(metadata={}, activities=[])}
+        uc._build_schedule = lambda activities: object()
+        uc._persist_active_schedule = lambda clear_proposal=False: None
+        return uc.accept_proposal("p")
+
+    soft = [Conflict(type="group_same_subject_day", message="Taller repetit", day="Divendres", start="13:00", activities=[1, 2])]
+    result = accept(soft)
+    assert result["ok"] is True and len(result["unmet"]) == 1
+
+    hard = soft + [Conflict(type="teacher_conflict", message="Professor ocupat", day="Dilluns", start="8:00", activities=[3])]
+    refused = accept(hard)
+    assert refused["ok"] is False and [c["type"] for c in refused["conflicts"]] == ["teacher_conflict"]

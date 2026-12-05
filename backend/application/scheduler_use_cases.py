@@ -53,6 +53,9 @@ except ModuleNotFoundError:  # pragma: no cover
 from .serializers import serialize_activity, serialize_conflict, serialize_conflicts, serialize_proposal
 
 
+RELAXED_CONFLICT_TYPES = {"group_same_subject_day", "teacher_max_days"}
+
+
 class SchedulerUseCases:
 
     @staticmethod
@@ -381,6 +384,9 @@ class SchedulerUseCases:
                     }
                     for first, second in self._resolve_consecutive_pairs(assignments)
                 ],
+                # Assignacions amb \"Durades de sessió permeses\" de 2+ sessions
+                # (p.ex. 2+1): poden caure el mateix dia.
+                "same_day_split": self._same_day_split_configuration(assignments),
             },
         )
 
@@ -610,10 +616,15 @@ class SchedulerUseCases:
         accepted_schedule = self._build_schedule(list(proposal.activities))
 
         conflicts = self._scheduler_engine.validate(accepted_schedule)
-        if conflicts:
+        # Regles relaxades (assignatura repetida el mateix dia, màxim de dies de
+        # professor): el solver les pot incomplir per col·locar-ho tot i la
+        # proposta s'accepta, però es retornen a `unmet` perquè es vegin.
+        unmet = [c for c in conflicts if c.type in RELAXED_CONFLICT_TYPES]
+        blocking = [c for c in conflicts if c.type not in RELAXED_CONFLICT_TYPES]
+        if blocking:
             return {
                 "ok": False,
-                "conflicts": serialize_conflicts(conflicts),
+                "conflicts": serialize_conflicts(blocking),
             }
 
         self._scheduler_engine.load(accepted_schedule)
@@ -621,6 +632,7 @@ class SchedulerUseCases:
         return {
             "ok": True,
             "message": "Proposal accepted",
+            "unmet": serialize_conflicts(unmet),
         }
 
     def move_proposal_activity(
@@ -2533,9 +2545,28 @@ class SchedulerUseCases:
             # Parelles "Consecutiva amb": exceptuades de la regla "una assignatura
             # no es repeteix el mateix dia al grup".
             "consecutive_pairs": self._consecutive_pairs_configuration(),
+            "same_day_split": self._same_day_split_configuration(
+                self._academic_data_repo.active_canonical_assignments() if self._academic_data_repo else []
+            ),
             # Descansos de grup (forats de 30 min): cap classe no els pot trepitjar.
             "group_break_slots": self._collect_group_break_slots(group_restrictions),
         }
+
+    @staticmethod
+    def _same_day_split_configuration(assignments: List[Dict[str, Any]]) -> List[tuple]:
+        """(assignatura, grup, professor) de les assignacions que declaren 2 o
+        més \"Durades de sessió permeses\": l'usuari les deixa partir i, per
+        tant, repetir-se el mateix dia."""
+        keys = []
+        for assignment in assignments or []:
+            lengths = [x for x in (assignment.get("allowed_session_lengths") or []) if x]
+            if len(lengths) >= 2:
+                keys.append((
+                    str(assignment.get("subject") or "").strip(),
+                    str(assignment.get("group") or "").strip(),
+                    str(assignment.get("teacher") or "").strip(),
+                ))
+        return keys
 
     def _consecutive_pairs_configuration(self) -> List[Dict[str, Any]]:
         if not self._academic_data_repo:

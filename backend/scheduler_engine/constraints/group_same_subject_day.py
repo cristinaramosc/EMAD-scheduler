@@ -11,7 +11,9 @@ Excepcions (les mateixes que ja té el col·locador):
 - parelles 1Q/2Q vàlides;
 - parelles declarades a la columna "Consecutiva amb";
 - grups desdoblats amb professor diferent;
-- dues classes amb "Horari fix" (decisió explícita de l'usuari).
+- dues classes amb "Horari fix" (decisió explícita de l'usuari);
+- sessions de la mateixa assignatura/grup/professor quan l'assignació declara
+  "Durades de sessió permeses" amb 2 o més sessions (p.ex. 2+1).
 """
 
 from __future__ import annotations
@@ -62,6 +64,17 @@ def is_declared_pair(pairs: Set[frozenset], first: Tuple[str, str, str], second:
     return bool(pairs) and frozenset({first, second}) in pairs
 
 
+def split_allowed_keys(configuration: Optional[Dict[str, Any]]) -> Set[Tuple[str, str, str]]:
+    """Assignacions (assignatura, grup, professor) amb \"Durades de sessió permeses\"
+    de 2 o més sessions (p.ex. 2+1): l'usuari ha decidit explícitament que es
+    poden partir, així que les seves sessions poden caure el mateix dia."""
+    return {_key(*item) for item in (configuration or {}).get("same_day_split") or []}
+
+
+def is_split_allowed(keys: Set[Tuple[str, str, str]], first: Tuple[str, str, str], second: Tuple[str, str, str]) -> bool:
+    return bool(keys) and first == second and first in keys
+
+
 def individual_groups(group: Optional[str], subject: Optional[str]) -> Tuple[str, ...]:
     parent, _ = parent_and_quarter(group, subject)
     return group_names(parent) or ((parent,) if parent else ())
@@ -74,6 +87,7 @@ class GroupSameSubjectDayConstraint(Constraint):
         configuration = getattr(schedule, "configuration", None) or {}
         pairs = declared_pair_keys(configuration)
         split_groups = {normalize_group_name(name) for name in configuration.get("split_groups") or ()}
+        split_keys = split_allowed_keys(configuration)
 
         buckets: Dict[Tuple[str, str, str], List[Any]] = {}
         for activity in schedule.all():
@@ -94,7 +108,7 @@ class GroupSameSubjectDayConstraint(Constraint):
             first = items[0]
             label = next((item.group for item in items if str(item.group).strip().casefold() == name), name)
             for other in items[1:]:
-                if self._exempt(first, other, pairs, split_groups, name):
+                if self._exempt(first, other, pairs, split_groups, name, split_keys):
                     continue
                 pair_id = (min(first.id, other.id), max(first.id, other.id))
                 if pair_id in reported:
@@ -117,11 +131,17 @@ class GroupSameSubjectDayConstraint(Constraint):
         return conflicts
 
     @staticmethod
-    def _exempt(first, other, pairs: Set[frozenset], split_groups: Set[str], group_name: str) -> bool:
+    def _exempt(first, other, pairs: Set[frozenset], split_groups: Set[str], group_name: str, split_keys=frozenset()) -> bool:
         if is_valid_quarter_pair(first.group, first.subject, other.group, other.subject):
             return True
         if is_declared_pair(
             pairs,
+            _key(first.subject, first.group, first.teacher),
+            _key(other.subject, other.group, other.teacher),
+        ):
+            return True
+        if is_split_allowed(
+            split_keys,
             _key(first.subject, first.group, first.teacher),
             _key(other.subject, other.group, other.teacher),
         ):

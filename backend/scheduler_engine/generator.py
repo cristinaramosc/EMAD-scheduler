@@ -547,6 +547,21 @@ class SchedulerGenerator:
                 ]
             carried_warnings.extend(found)
 
+        # Regles que el solver ha hagut d'incomplir per poder col·locar-ho tot.
+        day_names = (context.configuration or {}).get("day_names") or []
+        for violation in getattr(placements, "violations", []) or []:
+            if violation[0] == "same_subject":
+                _kind, group, subject, day = violation
+                day_label = day_names[day] if 0 <= day < len(day_names) else f"dia {day + 1}"
+                carried_warnings.append(
+                    f"No es compleix: l'assignatura {subject} es repeteix {day_label} al grup {group}."
+                )
+            elif violation[0] == "teacher_days":
+                _kind, teacher, limit, extra = violation
+                carried_warnings.append(
+                    f"No es compleix: {str(teacher).title()} ha de venir {limit + extra} dies (màxim {limit})."
+                )
+
         proposal = self._build_proposal(scheduled_activities, carried_warnings, "phase-1", context)
         proposal.conflicts = self._detect_conflicts(proposal)
         breakdown = self._scorer.calculate(proposal, context)

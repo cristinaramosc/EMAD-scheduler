@@ -46,7 +46,7 @@ except ModuleNotFoundError:  # pragma: no cover
 
 from .models import GenerationContext
 from .placement_strategy import GreedyPlacementStrategy
-from .constraints.group_same_subject_day import declared_pair_keys, is_declared_pair
+from .constraints.group_same_subject_day import declared_pair_keys, is_declared_pair, is_split_allowed, split_allowed_keys
 from .quarter_utils import (
     group_names,
     is_valid_quarter_pair,
@@ -73,6 +73,7 @@ _STALL_S = 6.0  # segons sense millorar (amb el voraç ja igualat) abans d'atura
 _WEIGHT_BREAK = 4000  # per dia amb descans: més que una parella 1Q/2Q i que una consecutiva
 # Les parelles pesen molt més que l'hora: primer unir, després començar aviat.
 _WEIGHT_CONSECUTIVE = 1000
+_WEIGHT_SOFT = 100000  # per infracció d'una regla relaxada (mateix dia / dies de professor): sempre l'última opció
 _WEIGHT_QUARTER = 3000
 _WEIGHT_START_PHASE1 = 0  # 0 = només a la passada de polit; >0 = també a la fase principal
 _WEIGHT_SEMESTER_START = 10  # per franja de 30 min que un grup tarda a començar, en cada quadrimestre
@@ -147,6 +148,20 @@ def _baseline_score(hint, consecutive, quarter) -> int:
     return _WEIGHT_CONSECUTIVE * good_consecutive + _WEIGHT_QUARTER * good_quarter
 
 
+class SolverPlacements(list):
+    """Col·locacions del solver + les regles relaxades que ha hagut d'incomplir
+    per poder col·locar-ho tot (`violations`):
+    - (\"same_subject\", grup, assignatura, dia): l'assignatura es repeteix aquell dia;
+    - (\"teacher_days\", professor, màxim, dies de més): el professor passa del màxim de dies.
+    """
+
+    violations: list
+
+    def __init__(self, items=(), violations=()):
+        super().__init__(items)
+        self.violations = list(violations)
+
+
 def solve_requirements(
     requirements: Sequence,
     context: GenerationContext,
@@ -154,7 +169,7 @@ def solve_requirements(
     time_limit_s: float = 20.0,
     hint: Optional[Dict[Tuple[int, int], Tuple[int, int]]] = None,
     consecutive_pairs: Optional[Sequence[Tuple[int, int]]] = None,
-) -> Optional[List[SolverPlacement]]:
+) -> Optional[SolverPlacements]:
     """Intenta col·locar TOTS els requeriments. Retorna les col·locacions o None.
 
     Els requeriments sense cap franja vàlida possible (dades impossibles) queden
@@ -218,10 +233,11 @@ def solve_requirements(
         )
         if placements is None:
             continue
-        if best is None or score > best[0]:
-            best = (score, placements)
+        rank = (-len(placements.violations), score)
+        if best is None or rank > best[0]:
+            best = (rank, placements)
             best_from_free_layer = last
-        if score >= baseline:
+        if score >= baseline and not placements.violations:
             break  # ja iguala o millora el voraç: no cal moure més blocs
     if best is None:
         return None
@@ -233,7 +249,7 @@ def solve_requirements(
     # comparteixen professor o grup), fixant la resta a la solució actual.
     max_score = _WEIGHT_CONSECUTIVE * len(consecutive) + _WEIGHT_QUARTER * len(quarter)
     improve_deadline = min(deadline + _IMPROVE_TIME_S, time.perf_counter() + _IMPROVE_TIME_S)
-    score, placements = best
+    (_neg_violations, score), placements = best
     while score < max_score and improve_deadline - time.perf_counter() > 0.5:
         positions = {(i, o): (d, st) for (i, o, _du, d, st) in placements}
         bad_consecutive, bad_quarter = _unsatisfied_pairs(positions, consecutive, quarter)
@@ -254,7 +270,11 @@ def solve_requirements(
                 requirements, context, min(_IMPROVE_STEP_S, remaining), pins, consecutive, quarter,
                 polish_from_score=score, polish_limit_s=min(2.0, max(improve_deadline - time.perf_counter(), 0.0)),
             )
-            if candidate is not None and new_score > score:
+            if (
+                candidate is not None
+                and new_score > score
+                and len(candidate.violations) <= len(placements.violations)
+            ):
                 score, placements, improved = new_score, candidate, True
                 break
         if not improved:
@@ -300,6 +320,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
 
     # Assignatures ja col·locades (fixes) per grup: el mateix dia no s'hi pot repetir.
     declared = declared_pair_keys(config)
+    split_keys = split_allowed_keys(config)
     split_groups = {normalize_group_name(name) for name in (config.get("split_groups") or ())}
     placed_same_subject = defaultdict(list)  # (grup, assignatura) -> [(dia, subject, group, teacher)]
     for act in context.existing_scheduled_activities:
@@ -326,6 +347,14 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                     continue
                 if is_declared_pair(
                     declared,
+                    (str(subject).strip().casefold(), str(requirement.group_id or "").strip().casefold(),
+                     str(requirement.teacher_id or "").strip().casefold()),
+                    (str(other_subject).strip().casefold(), str(other_group or "").strip().casefold(),
+                     str(other_teacher or "").strip().casefold()),
+                ):
+                    continue
+                if is_split_allowed(
+                    split_keys,
                     (str(subject).strip().casefold(), str(requirement.group_id or "").strip().casefold(),
                      str(requirement.teacher_id or "").strip().casefold()),
                     (str(other_subject).strip().casefold(), str(other_group or "").strip().casefold(),
@@ -369,6 +398,9 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
     teacher_day = defaultdict(list)
     group_day = defaultdict(list)
     placed_total = []
+    soft_terms = []  # infraccions de regles relaxades (es penalitzen molt)
+    taken_by_idx = {}
+    same_subject_pairs = []  # (i, j) de requeriments que no haurien de caure el mateix dia
 
     for idx, requirement in enumerate(requirements):
         dists = generate_block_distributions(requirement)
@@ -383,6 +415,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             room = str(requirement.preferred_rooms[0] or "").strip().casefold()
         infos.append({"dists": dists, "teachers": t_names, "groups": g_names, "klass": klass})
         subject_days_taken = same_subject_days(requirement, g_names)
+        taken_by_idx[idx] = subject_days_taken
         if not dists:
             return None, 0, False
         lits = []
@@ -404,8 +437,6 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                 for d in range(days):
                     if fixed_day is not None and d != fixed_day:
                         continue
-                    if d in subject_days_taken:
-                        continue
                     for s in range(periods - dur + 1):
                         if pinned_start is not None and s != pinned_start:
                             continue
@@ -422,6 +453,8 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                             continue
                         v = m.NewBoolVar(f"x_{idx}_{k}_{j}_{d}_{s}")
                         options.append(v)
+                        if d in subject_days_taken:
+                            soft_terms.append(v)  # repetir l'assignatura aquest dia: només si no hi ha alternativa
                         xs.append((idx, k, j, d, s, dur, v))
                         by_req_day[(idx, d)].append(v)
                         for p in slots:
@@ -486,10 +519,13 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                     teachers_i, teachers_j = set(infos[i]["teachers"]), set(infos[j]["teachers"])
                     if teachers_i and teachers_j and teachers_i.isdisjoint(teachers_j):
                         continue
+                same_subject_pairs.append((i, j))
                 for d in range(days):
                     vs_i, vs_j = by_req_day.get((i, d)), by_req_day.get((j, d))
                     if vs_i and vs_j:
-                        m.Add(sum(vs_i) + sum(vs_j) <= 1)
+                        repeated = m.NewBoolVar(f"repeat_{i}_{j}_{d}")
+                        m.Add(sum(vs_i) + sum(vs_j) <= 1 + repeated)
+                        soft_terms.append(repeated)
 
     for terms in cover.values():
         n, q1, q2 = terms["n"], terms["1q"], terms["2q"]
@@ -508,7 +544,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
         if len(variables) > 1:
             m.Add(sum(variables) <= 1)
 
-    def add_max_days(day_vars, name, limit, preset_days=()):
+    def add_max_days(day_vars, name, limit, preset_days=(), soft=False):
         used = []
         for d in range(days):
             if d in preset_days:
@@ -522,10 +558,15 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             used.append(u)
         free = limit - len(preset_days)
         if free < len(used):
-            m.Add(sum(used) <= max(free, 0))
+            if soft:
+                extra = m.NewIntVar(0, len(used), f"extra_days_{name}")
+                m.Add(sum(used) <= max(free, 0) + extra)
+                soft_terms.append(extra)
+            else:
+                m.Add(sum(used) <= max(free, 0))
 
     for name, limit in teacher_max.items():
-        add_max_days(teacher_day, name, limit, fixed_days.get(name, set()))
+        add_max_days(teacher_day, name, limit, fixed_days.get(name, set()), soft=True)
     for name, limit in group_max.items():
         add_max_days(group_day, name, limit)
 
@@ -633,9 +674,10 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
     if _WEIGHT_START_PHASE1 > 0:
         # L'inici de dia per quadrimestre també es optimitza ja a la fase 1.
         start_terms = _semester_start_terms(m, xs, infos, periods, days)
-    if pair_terms or break_terms or start_terms:
+    if pair_terms or break_terms or start_terms or soft_terms:
         m.Maximize(
             sum(pair_terms) + sum(break_terms) - _WEIGHT_START_PHASE1 * sum(start_terms or [])
+            - _WEIGHT_SOFT * sum(soft_terms)
         )
 
     # --- blocs fixats a la posició que ja tenien al voraç -------------------------
@@ -646,6 +688,32 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
         candidates = [v for d, s, v in by_block.get((idx, order), []) if d == day and s == start]
         if candidates:
             m.Add(sum(candidates) == 1)
+
+    def find_violations(placed):
+        """Regles relaxades incomplertes a la solució trobada."""
+        days_by_req = defaultdict(set)
+        for (i, _order, _dur, d, _s) in placed:
+            days_by_req[i].add(d)
+        found = []
+
+        def note(item):
+            if item not in found:
+                found.append(item)
+
+        for i in sorted(days_by_req):
+            for d in sorted(days_by_req[i] & taken_by_idx.get(i, set())):
+                note(("same_subject", requirements[i].group_id, requirements[i].subject_id, d))
+        for i, j in same_subject_pairs:
+            for d in sorted(days_by_req.get(i, set()) & days_by_req.get(j, set())):
+                note(("same_subject", requirements[i].group_id, requirements[i].subject_id, d))
+        for name, limit in teacher_max.items():
+            used_days = set(fixed_days.get(name, set()))
+            for i, ds in days_by_req.items():
+                if name in {t.casefold() for t in infos[i]["teachers"]}:
+                    used_days |= ds
+            if len(used_days) > limit:
+                note(("teacher_days", name, limit, len(used_days) - limit))
+        return found
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = float(time_limit_s)
@@ -661,6 +729,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
     ]
     score = sum(solver.Value(term) for term in pair_terms)
     breaks_made = sum(solver.Value(term) for term in break_terms)
+    soft_made = sum(solver.Value(term) for term in soft_terms)
 
     # Fase 2: amb la solució trobada com a punt de partida, s'intenta que els
     # blocs comencin més aviat sense perdre cap parella unida.
@@ -671,6 +740,8 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             m.Add(sum(pair_terms) >= score)
         if break_terms:
             m.Add(sum(break_terms) >= breaks_made)
+        if soft_terms:
+            m.Add(sum(soft_terms) <= soft_made)
         if start_terms is None:
             start_terms = _semester_start_terms(m, xs, infos, periods, days)
         m.Minimize(sum(late_terms) + _WEIGHT_SEMESTER_START * sum(start_terms))
@@ -684,7 +755,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                 if solver2.Value(v)
             ]
             score = sum(solver2.Value(term) for term in pair_terms)
-    return placements, score, True
+    return SolverPlacements(placements, find_violations(placements)), score, True
 
 
 @functools.lru_cache(maxsize=1)

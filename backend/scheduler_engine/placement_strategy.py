@@ -11,6 +11,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from backend.models.teaching_block import TeachingBlock
 from .constraints.group_time_window import get_group_time_window
 from .constraints.group_max_days import get_group_max_days
+from .constraints.group_same_subject_day import is_split_allowed, split_allowed_keys
 from .constraints.teacher_max_days import get_teacher_max_days
 from .subject_utils import is_non_class_subject, is_non_lective_tutoria
 from .models import GenerationContext, ScheduledActivity, TimeSlot
@@ -1320,8 +1321,43 @@ class GreedyPlacementStrategy(PlacementStrategy):
                     teaching_block, existing_subject, existing_group, activity.teacher_id, context
                 ):
                     continue
+                if self._same_day_split_allowed(
+                    teaching_block, existing_subject, existing_group, activity.teacher_id, context
+                ):
+                    continue
                 return True
         return False
+
+    @staticmethod
+    def _same_day_split_allowed(
+        teaching_block: TeachingBlock,
+        other_subject: Optional[str],
+        other_group: Optional[str],
+        other_teacher: Optional[str],
+        context: Optional[GenerationContext],
+    ) -> bool:
+        """Cert si el bloc i l'altra activitat són sessions de la mateixa
+        assignació amb \"Durades de sessió permeses\" de 2+ sessions."""
+        if context is None:
+            return False
+        keys = split_allowed_keys(context.configuration)
+        if not keys:
+            return False
+        metadata = teaching_block.metadata or {}
+
+        def key(subject, group, teacher):
+            return (
+                str(subject or "").strip().casefold(),
+                str(group or "").strip().casefold(),
+                str(teacher or "").strip().casefold(),
+            )
+
+        candidate = key(
+            metadata.get("subject"),
+            metadata.get("group_id") or metadata.get("group"),
+            teaching_block.preferred_teacher_id or metadata.get("teacher"),
+        )
+        return is_split_allowed(keys, candidate, key(other_subject, other_group, other_teacher))
 
     def _group_max_days_conflict_exists(
         self,
