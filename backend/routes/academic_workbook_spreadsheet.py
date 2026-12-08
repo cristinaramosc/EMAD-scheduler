@@ -52,6 +52,7 @@ TEACHER_COLUMNS = [
     ("max_days", "Màxim de dies de classe per setmana (opcional)"),
     ("unavailable_slots", "Franges no disponibles (franges separades per comes)"),
     ("tutor_of", "Tutor/a de (grups, informatiu: es canvia a Grups)"),
+    ("max_attendance_days", "Màxim de dies d'assistència al centre (opcional)"),
 ]
 
 GROUP_COLUMNS = [
@@ -244,6 +245,7 @@ def _teacher_rows(repo: AcademicDataRepository) -> List[Dict[str, Any]]:
             "max_hours_per_day": restriction.get("max_hours_per_day", ""),
             "max_consecutive_hours": restriction.get("max_consecutive_hours", ""),
             "max_days": restriction.get("max_days", ""),
+            "max_attendance_days": restriction.get("max_attendance_days", ""),
             "preferred_availability": _slots_to_text(restriction.get("preferred_availability")),
             "unavailable_slots": _slots_to_text(restriction.get("unavailable_slots")),
             "tutor_of": ", ".join(tutor_groups.get(str(teacher.get("name") or "").casefold(), [])),
@@ -435,9 +437,11 @@ def import_workbook(repo: AcademicDataRepository, file_bytes: bytes) -> Dict[str
         })
         teachers_created += 1
         max_days = _text_to_optional_int(row.get("max_days"))
-        if row.get("no_gaps") is not None or row.get("unavailable_slots") or row.get("preferred_availability") or max_days:
+        max_attendance_days = _text_to_optional_int(row.get("max_attendance_days"))
+        if row.get("no_gaps") is not None or row.get("unavailable_slots") or row.get("preferred_availability") or max_days or max_attendance_days:
             repo.upsert_teacher_restriction({
                 "teacher": name,
+                "max_attendance_days": max_attendance_days,
                 "no_gaps": _text_to_bool(row.get("no_gaps")),
                 "max_hours_per_day": row.get("max_hours_per_day") or None,
                 "max_consecutive_hours": row.get("max_consecutive_hours") or None,

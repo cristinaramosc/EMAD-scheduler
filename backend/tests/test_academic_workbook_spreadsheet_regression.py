@@ -172,3 +172,22 @@ def test_import_still_works_with_an_older_workbook_missing_the_new_columns():
     group = next(g for g in repo2.list_groups() if g["name"] == "1r APGI")
     assert group.get("tutor", "") == ""
     assert not group.get("is_split")
+
+
+def test_teacher_max_attendance_days_survives_export_import_roundtrip():
+    repo = AcademicDataRepository()
+    repo.create_teacher({"name": "Núria", "dedication_pct": 66.6})
+    repo.upsert_teacher_restriction(
+        {"teacher": "Núria", "max_days": 2, "max_attendance_days": 3, "unavailable_slots": []}
+    )
+
+    buffer = build_workbook(repo, blank=False)
+    headers = [cell.value for cell in load_workbook(buffer)["Professors"][2]]
+    assert "Màxim de dies d'assistència al centre (opcional)" in headers
+
+    restored = AcademicDataRepository()
+    import_workbook(restored, build_workbook(repo, blank=False).getvalue())
+
+    restriction = next(r for r in restored.list_teacher_restrictions() if r["teacher"] == "Núria")
+    assert restriction["max_days"] == 2
+    assert restriction["max_attendance_days"] == 3

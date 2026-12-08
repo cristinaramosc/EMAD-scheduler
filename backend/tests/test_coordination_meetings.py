@@ -31,9 +31,9 @@ WEDNESDAY = DAYS.index("Dimecres")
 
 def _meetings(series="Dimecres matí"):
     return [
-        {"name": "Gràfic", "coordinator": "Sònia", "participants": ["Eli", "Cristina"], "series": series},
-        {"name": "PFI", "coordinator": "Joan Carles", "participants": ["Eli", "Cristina"], "series": series},
-        {"name": "COM", "coordinator": "Jordi", "participants": ["Eli", "Cristina"], "series": series},
+        {"name": "Gràfic", "coordinator": "Sònia", "participants": ["Eli", "Cristina"], "series": series, "preferred_day": "Dimecres", "window_start": "8:00", "window_end": "13:00"},
+        {"name": "PFI", "coordinator": "Joan Carles", "participants": ["Eli", "Cristina"], "series": series, "preferred_day": "Dimecres", "window_start": "8:00", "window_end": "13:00"},
+        {"name": "COM", "coordinator": "Jordi", "participants": ["Eli", "Cristina"], "series": series, "preferred_day": "Dimecres", "window_start": "8:00", "window_end": "13:00"},
     ]
 
 
@@ -100,7 +100,7 @@ def test_every_planned_meeting_is_on_wednesday_morning_even_when_the_series_cann
     assert len(slots) == len(set(slots))
 
 
-def test_by_default_a_meeting_must_end_by_13_00():
+def test_a_meeting_must_end_by_the_window_end_given_in_the_sheet():
     blocked = _block("Eli", "Dimecres", 0, 10)  # Eli no pot fins les 13:00 (lliure de 13:00 en endavant)
 
     planned, unplanned = plan_meetings(_meetings(), blocked, DAYS, HOURS)
@@ -109,10 +109,22 @@ def test_by_default_a_meeting_must_end_by_13_00():
     assert {item["name"] for item in unplanned} == {"Gràfic", "PFI", "COM"}
 
 
-def test_the_default_window_of_a_meeting_is_wednesday_from_8_00_to_13_00():
-    meeting = normalize_meeting({"name": "X"})
+def test_a_meeting_without_day_or_window_has_no_default_and_can_go_any_day():
+    meeting = normalize_meeting({"name": "Direcció"})
 
-    assert (meeting["preferred_day"], meeting["window_start"], meeting["window_end"]) == ("Dimecres", "8:00", "13:00")
+    assert (meeting["preferred_day"], meeting["window_start"], meeting["window_end"]) == ("", "", "")
+
+    # Si Dimecres és ple per a tots, la reunió buida es posa un altre dia (no queda sense lloc).
+    blocked = _block("Eli", "Dimecres", 0, 28)
+    planned, unplanned = plan_meetings(
+        [{"name": "Direcció", "coordinator": "Eli", "participants": ["Cristina"], "hours": 2}],
+        blocked,
+        DAYS,
+        HOURS,
+    )
+
+    assert unplanned == []
+    assert planned[0]["day"] != "Dimecres"
 
 
 def test_a_meeting_nobody_can_attend_is_reported_instead_of_dropped():
@@ -263,7 +275,7 @@ def _school_with_meeting(repo):
     repo.create_canonical_assignment({"teacher": "Cristina", "subject": "Llengua", "group": "G1", "weekly_hours": 2})
     repo.create_canonical_assignment({"teacher": "Sònia", "subject": "Dibuix", "group": "G1", "weekly_hours": 2})
     repo.create_coordination_meeting(
-        {"name": "Gràfic", "coordinator": "Sònia", "participants": ["Eli", "Cristina"]}
+        {"name": "Gràfic", "coordinator": "Sònia", "participants": ["Eli", "Cristina"], "preferred_day": "Dimecres", "window_start": "8:00", "window_end": "13:00"}
     )
 
 

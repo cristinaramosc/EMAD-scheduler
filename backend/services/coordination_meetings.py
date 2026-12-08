@@ -11,9 +11,9 @@ Camp d'una reunió:
   coordinator   professor/a que coordina
   participants  llista de professors que hi assisteixen
   hours         durada en hores (per defecte 1)
-  preferred_day dia preferit (per defecte Dimecres)
-  window_start  inici de la franja preferida (per defecte 8:00)
-  window_end    final de la franja preferida (per defecte 13:00, exclòs)
+  preferred_day dia (buit = qualsevol dia)
+  window_start  inici de la franja (buit = des de l'inici de la jornada)
+  window_end    final de la franja, exclòs (buit = fins al final de la jornada)
   series        reunions amb el mateix nom de sèrie s'intenten posar
                 seguides, una darrere l'altra (per defecte buit = soles)
   active        si és fals s'ignora
@@ -27,9 +27,6 @@ from itertools import permutations
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 SUBJECT_PREFIX = "Coordinació conjunta"
-DEFAULT_PREFERRED_DAY = "Dimecres"
-DEFAULT_WINDOW_START = "8:00"
-DEFAULT_WINDOW_END = "13:00"
 _MAX_PERMUTED_SERIES = 4
 
 Slot = Tuple[int, int]  # (índex de dia, índex de franja)
@@ -80,9 +77,9 @@ def normalize_meeting(record: Dict[str, Any]) -> Dict[str, Any]:
         "coordinator": " ".join(str(record.get("coordinator") or "").split()),
         "participants": _names(record.get("participants")),
         "hours": _hours(record.get("hours")),
-        "preferred_day": " ".join(str(record.get("preferred_day") or DEFAULT_PREFERRED_DAY).split()),
-        "window_start": str(record.get("window_start") or DEFAULT_WINDOW_START).strip(),
-        "window_end": str(record.get("window_end") or DEFAULT_WINDOW_END).strip(),
+        "preferred_day": " ".join(str(record.get("preferred_day") or "").split()),
+        "window_start": str(record.get("window_start") or "").strip(),
+        "window_end": str(record.get("window_end") or "").strip(),
         "series": " ".join(str(record.get("series") or "").split()),
     }
 
@@ -141,7 +138,8 @@ def plan_meetings(
     franges on aquell professor no és disponible. Retorna `(planificades,
     sense_lloc)`.
 
-    El dia i la franja són obligatoris (per defecte, dimecres al matí): per a
+    El dia i la franja són obligatoris quan s'indiquen al full (si el dia és buit,
+    qualsevol dia; si la franja és buida, tota la jornada): per a
     cada sèrie de reunions
       1. es prova de posar-les totes seguides, el dia i dins la franja indicats;
       2. si no hi caben seguides, cada reunió soleta, el dia i dins la franja.

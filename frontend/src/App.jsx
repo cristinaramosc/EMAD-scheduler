@@ -60,6 +60,7 @@ const TEACHER_SHEET_COLUMNS = [
   { ...keyColumn("coordination_name", textColumn), title: "Coordinació (nom)" },
   { ...keyColumn("coordination_hours", floatColumn), title: "Coordinació (hores)" },
   { ...keyColumn("max_days", textColumn), title: "Màx. dies" },
+  { ...keyColumn("max_attendance_days", textColumn), title: "Màx. dies assistència" },
   { ...keyColumn("tutor_of", textColumn), title: "Tutor/a de" },
 ];
 
@@ -93,9 +94,9 @@ const coordinationPayload = (row) => ({
   coordinator: row.coordinator || "",
   participants: String(row.participants || "").split(/[,;]/).map((item) => item.trim()).filter(Boolean),
   hours: Number(row.hours) > 0 ? Number(row.hours) : 1,
-  preferred_day: row.preferred_day || "Dimecres",
-  window_start: row.window_start || "8:00",
-  window_end: row.window_end || "13:00",
+  preferred_day: row.preferred_day || "",
+  window_start: row.window_start || "",
+  window_end: row.window_end || "",
   series: row.series || "",
 });
 
@@ -3479,6 +3480,7 @@ export default function App() {
         coordination_name: t.coordination_name || "",
         coordination_hours: t.coordination_hours ?? "",
         max_days: t.max_days ?? "",
+        max_attendance_days: t.max_attendance_days ?? "",
         tutor_of: t.tutor_of || "",
       }),
       create: (row) => apiJson("POST", "/academic-data/teachers", {
@@ -3490,6 +3492,7 @@ export default function App() {
         coordination_name: row.coordination_name || "",
         coordination_hours: row.coordination_hours === "" ? null : Number(row.coordination_hours),
         max_days: row.max_days === "" || row.max_days === null ? 0 : Math.round(Number(row.max_days)),
+        max_attendance_days: row.max_attendance_days === "" || row.max_attendance_days === null || row.max_attendance_days === undefined ? 0 : Math.round(Number(row.max_attendance_days)),
       }),
       update: (name, row) => apiJson("PATCH", `/academic-data/teachers/${encodeURIComponent(name)}`, {
         active: row.active !== false,
@@ -3500,6 +3503,7 @@ export default function App() {
         coordination_hours: row.coordination_hours === "" ? null : Number(row.coordination_hours),
         // 0 = sense límit: així buidar la casella també esborra el valor desat.
         max_days: row.max_days === "" || row.max_days === null ? 0 : Math.round(Number(row.max_days)),
+        max_attendance_days: row.max_attendance_days === "" || row.max_attendance_days === null || row.max_attendance_days === undefined ? 0 : Math.round(Number(row.max_attendance_days)),
       }),
       remove: (name) => apiJson("DELETE", `/academic-data/teachers/${encodeURIComponent(name)}`),
     },
@@ -3528,9 +3532,9 @@ export default function App() {
         coordinator: m.coordinator || "",
         participants: Array.isArray(m.participants) ? m.participants.join(", ") : m.participants || "",
         hours: m.hours ?? 1,
-        preferred_day: m.preferred_day || "Dimecres",
-        window_start: m.window_start || "8:00",
-        window_end: m.window_end || "13:00",
+        preferred_day: m.preferred_day || "",
+        window_start: m.window_start || "",
+        window_end: m.window_end || "",
         series: m.series || "",
       }),
       create: (row) => apiJson("POST", "/academic-data/coordination-meetings", coordinationPayload(row)),
@@ -4313,6 +4317,7 @@ export default function App() {
                       <th title="Reunió de claustre de dimecres (14–15 h). Desmarqueu-la si el professor no hi assisteix.">Claustre</th>
                       <th title="Coordinació setmanal de dimecres (15–16 h). Desmarqueu-la si el professor no hi assisteix.">Coord. setmanal</th>
                       <th>Màx. dies/setmana</th>
+                      <th title="Dies que pot venir al centre per qualsevol motiu (classe, coordinació, reunions...). Límit estricte.">Màx. dies assistència</th>
                       <th>Tutor/a de</th>
                       <th>Restriccions</th>
                       <th>Accions</th>
@@ -4454,6 +4459,24 @@ export default function App() {
                           )}
                         </td>
                         <td>
+                          {teacherEdit === t.name ? (
+                            <input
+                              type="number"
+                              min="1"
+                              max="5"
+                              step="1"
+                              className="hours-input"
+                              placeholder="Sense límit"
+                              value={teacherEditValues.max_attendance_days ?? ""}
+                              onChange={(event) => setTeacherEditValues({ ...teacherEditValues, max_attendance_days: event.target.value })}
+                            />
+                          ) : t.max_attendance_days ? (
+                            `${t.max_attendance_days} dies`
+                          ) : (
+                            <span className="muted">Sense límit</span>
+                          )}
+                        </td>
+                        <td>
                           {t.tutor_of ? t.tutor_of : <span className="muted">—</span>}
                         </td>
                         <td>
@@ -4488,6 +4511,7 @@ export default function App() {
                                   coordination_name: teacherEditValues.coordination_name,
                                   coordination_hours: teacherEditValues.coordination_hours === "" ? null : Number(teacherEditValues.coordination_hours),
                                   max_days: teacherEditValues.max_days === "" ? 0 : Number(teacherEditValues.max_days),
+                                  max_attendance_days: teacherEditValues.max_attendance_days === "" || teacherEditValues.max_attendance_days == null ? 0 : Number(teacherEditValues.max_attendance_days),
                                 };
                                 const res = await updateTeacher(t.name, payload);
                                 if (res.ok) {
@@ -4512,6 +4536,7 @@ export default function App() {
                                   coordination_name: t.coordination_name || "",
                                   coordination_hours: t.coordination_hours ?? "",
                                   max_days: t.max_days ?? "",
+                                  max_attendance_days: t.max_attendance_days ?? "",
                                 });
                               }}>Edita</button>
                               <button onClick={async () => {
@@ -4604,6 +4629,18 @@ export default function App() {
                         />
                       </td>
                       <td>
+                        <input
+                          type="number"
+                          min="1"
+                          max="5"
+                          step="1"
+                          className="hours-input"
+                          placeholder="Sense límit"
+                          value={teacherDraft.max_attendance_days ?? ""}
+                          onChange={(event) => setTeacherDraft({ ...teacherDraft, max_attendance_days: event.target.value })}
+                        />
+                      </td>
+                      <td>
                         <button onClick={async () => {
                           if (!teacherDraft.name) {
                             alert("El nom del professor és obligatori");
@@ -4615,10 +4652,11 @@ export default function App() {
                             center_hours: teacherDraft.center_hours === "" ? null : Number(teacherDraft.center_hours),
                             coordination_hours: teacherDraft.coordination_hours === "" ? null : Number(teacherDraft.coordination_hours),
                             max_days: teacherDraft.max_days === "" ? 0 : Number(teacherDraft.max_days),
+                            max_attendance_days: teacherDraft.max_attendance_days === "" || teacherDraft.max_attendance_days == null ? 0 : Number(teacherDraft.max_attendance_days),
                           };
                           const res = await createTeacher(payload);
                           if (res.ok) {
-                            setTeacherDraft({ name: "", active: true, dedication_pct: "", dni: "", center_hours: "", coordination_name: "", coordination_hours: "", max_days: "" });
+                            setTeacherDraft({ name: "", active: true, dedication_pct: "", dni: "", center_hours: "", coordination_name: "", coordination_hours: "", max_days: "", max_attendance_days: "" });
                             await refreshAcademicLists();
                           } else {
                             alert("No s'ha pogut crear el professor.");
@@ -4849,7 +4887,7 @@ export default function App() {
               <div>
                 <h2>Reunions de coordinació conjuntes</h2>
                 <div className="muted" style={{ marginBottom: 8 }}>
-                  Cada reunió es reserva abans de generar les classes, amb el coordinador/a i els participants. Es posen sempre el dia i dins la franja indicats (per defecte, dimecres al matí); si no hi caben, surten a les incidències. Les del mateix nom de sèrie es posen seguides. Doble clic per editar; per afegir-ne una, escriu a la darrera fila.
+                  Cada reunió es reserva abans de generar les classes, amb el coordinador/a i els participants. Es posen sempre el dia i dins la franja indicats al full (si el dia és buit, pot ser qualsevol dia; si la franja és buida, tota la jornada); si no hi caben, surten a les incidències. Les del mateix nom de sèrie es posen seguides. Doble clic per editar; per afegir-ne una, escriu a la darrera fila.
                 </div>
                 {entitySheetOpen.coordination ? (
                   <div>

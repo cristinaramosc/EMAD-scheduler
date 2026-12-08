@@ -107,6 +107,7 @@ class TeacherDTO(BaseModel):
     coordination_name: Optional[str] = ""
     coordination_hours: Optional[float] = None
     max_days: Optional[int] = None
+    max_attendance_days: Optional[int] = None  # dies al centre per qualsevol motiu
     dedication_pct: Optional[float] = None  # % de jornada (0-100); 0 l'esborra
     dni: Optional[str] = ""
 
@@ -119,6 +120,7 @@ class TeacherUpdateDTO(BaseModel):
     coordination_name: Optional[str] = None
     coordination_hours: Optional[float] = None
     max_days: Optional[int] = None
+    max_attendance_days: Optional[int] = None  # dies al centre per qualsevol motiu
     dedication_pct: Optional[float] = None  # % de jornada (0-100); 0 l'esborra
     dni: Optional[str] = None
 
@@ -127,6 +129,7 @@ class TeacherRestrictionDTO(BaseModel):
     teacher: str
     no_gaps: Optional[bool] = False
     max_days: Optional[int] = None
+    max_attendance_days: Optional[int] = None
     max_hours_per_day: Optional[float] = None
     max_consecutive_hours: Optional[float] = None
     preferred_availability: Optional[List[str]] = []
@@ -139,6 +142,7 @@ class TeacherRestrictionUpdateDTO(BaseModel):
     teacher: Optional[str] = None
     no_gaps: Optional[bool] = None
     max_days: Optional[int] = None
+    max_attendance_days: Optional[int] = None
     max_hours_per_day: Optional[float] = None
     max_consecutive_hours: Optional[float] = None
     preferred_availability: Optional[List[str]] = None
@@ -235,9 +239,9 @@ class CoordinationMeetingDTO(BaseModel):
     coordinator: str
     participants: Optional[List[str]] = []
     hours: Optional[float] = Field(default=1.0, gt=0)
-    preferred_day: Optional[str] = "Dimecres"
-    window_start: Optional[str] = "8:00"
-    window_end: Optional[str] = "13:00"
+    preferred_day: Optional[str] = ""
+    window_start: Optional[str] = ""
+    window_end: Optional[str] = ""
     series: Optional[str] = ""
 
 
@@ -320,15 +324,17 @@ def create_teacher(payload: TeacherDTO):
         record = payload.model_dump()
         active = record.pop("active", True)
         max_days = _normalized_max_days(record.pop("max_days", None))
+        max_attendance_days = _normalized_max_days(record.pop("max_attendance_days", None))
         record["dedication_pct"] = _clean_dedication_pct(record.get("dedication_pct"))
         record["dni"] = _clean_dni(record.get("dni"))
         repo.create_teacher(record)
         if not active:
             repo.delete_teacher(record["name"])
-        if payload.unavailable_slots or max_days:
+        if payload.unavailable_slots or max_days or max_attendance_days:
             repo.upsert_teacher_restriction({
                 "teacher": payload.name,
                 "max_days": max_days,
+                "max_attendance_days": max_attendance_days,
                 "unavailable_slots": payload.unavailable_slots or [],
             })
     except KeyError as exc:
@@ -350,6 +356,7 @@ def update_teacher(name: str, payload: TeacherUpdateDTO):
     # `unavailable_slots` s'hi desa igualment: tots dos es tracten a part
     # perquè `update_teacher` no els pot escriure.
     max_days = _normalized_max_days(values.pop("max_days", None))
+    max_attendance_days = _normalized_max_days(values.pop("max_attendance_days", None))
     updated = {**current, **{k: v for k, v in values.items() if v is not None and k != "active"}}
     if payload.dedication_pct is not None:
         updated["dedication_pct"] = _clean_dedication_pct(payload.dedication_pct)
@@ -361,6 +368,10 @@ def update_teacher(name: str, payload: TeacherUpdateDTO):
             _merge_teacher_restriction(repo, updated["name"], {"unavailable_slots": payload.unavailable_slots})
         if payload.max_days is not None:
             _merge_teacher_restriction(repo, updated["name"], {"max_days": max_days})
+        if payload.max_attendance_days is not None:
+            _merge_teacher_restriction(
+                repo, updated["name"], {"max_attendance_days": max_attendance_days}
+            )
     except KeyError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True}
@@ -405,6 +416,7 @@ def update_teacher_restrictions(name: str, payload: TeacherRestrictionUpdateDTO)
         "teacher": payload.teacher or name,
         "no_gaps": payload.no_gaps if payload.no_gaps is not None else False,
         "max_days": payload.max_days if payload.max_days is not None else (existing_restriction or {}).get("max_days"),
+        "max_attendance_days": _normalized_max_days(payload.max_attendance_days) if payload.max_attendance_days is not None else (existing_restriction or {}).get("max_attendance_days"),
         "max_hours_per_day": payload.max_hours_per_day,
         "max_consecutive_hours": payload.max_consecutive_hours,
         "preferred_availability": payload.preferred_availability if payload.preferred_availability is not None else [],

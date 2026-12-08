@@ -365,7 +365,11 @@ class SchedulerUseCases:
                 "split_groups": split_groups,
                 "group_time_window_constraints": self._build_group_time_window_constraints(group_restrictions, hour_names),
                 "group_max_days_constraints": self._build_group_max_days_constraints(group_restrictions),
+                "group_min_daily_hours_constraints": self._build_group_min_daily_hours_constraints(group_restrictions),
                 "teacher_max_days_constraints": self._build_teacher_max_days_constraints(teacher_restrictions),
+                "teacher_max_attendance_days_constraints": self._build_teacher_max_days_constraints(
+                    teacher_restrictions, key="max_attendance_days"
+                ),
                 # Assignatures que han d'anar una darrere l'altra (columna
                 # "Consecutiva amb"): el generador les reordena amb les
                 # mateixes restriccions de la col·locació normal.
@@ -1201,6 +1205,7 @@ class SchedulerUseCases:
             },
             "group_time_window_constraints": self._build_group_time_window_constraints(group_restrictions, hour_names),
             "group_max_days_constraints": self._build_group_max_days_constraints(group_restrictions),
+            "group_min_daily_hours_constraints": self._build_group_min_daily_hours_constraints(group_restrictions),
         }
 
         updated_metadata = dict(proposal.metadata or {})
@@ -1580,6 +1585,24 @@ class SchedulerUseCases:
 
         return constraints
 
+    def _build_group_min_daily_hours_constraints(
+        self,
+        group_restrictions: List[Dict[str, Any]],
+    ) -> Dict[str, float]:
+        constraints: Dict[str, float] = {}
+        for restriction in group_restrictions:
+            group_name = (restriction.get("group") or "").strip()
+            raw = restriction.get("minimum_daily_hours")
+            if not group_name or raw in (None, ""):
+                continue
+            try:
+                hours = float(str(raw).replace(",", "."))
+            except (TypeError, ValueError):
+                continue
+            if hours > 0:
+                constraints[group_name.upper()] = hours
+        return constraints
+
     def _build_group_max_days_constraints(
         self,
         group_restrictions: List[Dict[str, Any]],
@@ -1670,12 +1693,13 @@ class SchedulerUseCases:
     def _build_teacher_max_days_constraints(
         self,
         teacher_restrictions: List[Dict[str, Any]],
+        key: str = "max_days",
     ) -> Dict[str, int]:
         constraints: Dict[str, int] = {}
 
         for restriction in teacher_restrictions:
             teacher_names_list = teacher_names(restriction.get("teacher"))
-            raw_max_days = restriction.get("max_days")
+            raw_max_days = restriction.get(key)
             if not teacher_names_list or raw_max_days in (None, ""):
                 continue
 
@@ -2539,8 +2563,12 @@ class SchedulerUseCases:
             },
             "group_time_window_constraints": self._build_group_time_window_constraints(group_restrictions, hour_names),
             "group_max_days_constraints": self._build_group_max_days_constraints(group_restrictions),
+            "group_min_daily_hours_constraints": self._build_group_min_daily_hours_constraints(group_restrictions),
             "teacher_max_days_constraints": self._build_teacher_max_days_constraints(
                 self._academic_data_repo.active_teacher_restrictions()
+            ),
+            "teacher_max_attendance_days_constraints": self._build_teacher_max_days_constraints(
+                self._academic_data_repo.active_teacher_restrictions(), key="max_attendance_days"
             ),
             # Parelles "Consecutiva amb": exceptuades de la regla "una assignatura
             # no es repeteix el mateix dia al grup".

@@ -635,6 +635,24 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                     runs.append(sp)
                 m.Add(sum(runs) <= 2)
 
+    # --- mínim d'hores de classe en un dia amb classe (regla relaxada) -------------
+    group_min_blocks = {}
+    for key, value in (config.get("group_min_daily_hours_constraints") or {}).items():
+        for name in group_names(key) or (str(key).casefold(),):
+            group_min_blocks[name] = int(-(-float(value) * 2 // 1))  # franges de 30 min, per excés
+    for g in all_groups:
+        need = group_min_blocks.get(g)
+        if not need:
+            continue
+        for d in range(days):
+            slots_of_day = [occ[(g, d, p)] for p in range(periods)]
+            used = m.NewBoolVar(f"minused_{g}_{d}")
+            short = m.NewBoolVar(f"short_{g}_{d}")
+            for o in slots_of_day:
+                m.AddImplication(o, used)
+            m.Add(sum(slots_of_day) >= need).OnlyEnforceIf([used, short.Not()])
+            soft_terms.append(short)
+
     for idx, k, j, d, s, dur, v in xs:
         if set(infos[idx]["groups"]) == _STRICT_GAP_GROUPS:
             for g in _STRICT_GAP_GROUPS:
