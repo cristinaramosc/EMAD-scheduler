@@ -11,11 +11,15 @@ except ModuleNotFoundError:  # pragma: no cover
     from time_units import blocks_to_hours, hours_to_blocks
 
 
-def _generate_block_distributions(requirement: TeachingRequirement) -> List[List[int]]:
+def _generate_block_distributions(requirement: TeachingRequirement, min_part_blocks: int = 2) -> List[List[int]]:
     total_blocks = requirement.weekly_blocks
     # Un bloc de classe mai pot durar menys d'una hora (2 blocs de 30 min),
     # encara que les dades acadèmiques indiquin un min_block_duration inferior.
+    # `min_part_blocks` és 2 (1 h) com sempre; es pot pujar a 3 (1,5 h) per a
+    # distribucions preferents.
     min_block_size = max(requirement.min_block_duration_blocks, 2)
+    if not requirement.allowed_session_lengths:
+        min_block_size = max(min_block_size, min(min_part_blocks, total_blocks))
     max_block_size = requirement.max_consecutive_blocks
     min_distribution_days = requirement.min_distribution_days
     max_distribution_days = requirement.max_distribution_days
@@ -81,15 +85,15 @@ def generate_distributions(requirement: TeachingRequirement) -> List[List[float]
     return [[blocks_to_hours(value) for value in distribution] for distribution in distributions]
 
 
-def generate_block_distributions(requirement: TeachingRequirement) -> List[List[int]]:
-    return _generate_block_distributions(requirement)
+def generate_block_distributions(requirement: TeachingRequirement, min_part_blocks: int = 2) -> List[List[int]]:
+    return _generate_block_distributions(requirement, min_part_blocks)
 
 
 class BlockGenerator:
     """Genera distribucions de TeachingBlocks per a un TeachingRequirement."""
 
-    def generate(self, requirement: TeachingRequirement) -> List[List[TeachingBlock]]:
-        block_distributions = generate_block_distributions(requirement)
+    def generate(self, requirement: TeachingRequirement, min_part_blocks: int = 2) -> List[List[TeachingBlock]]:
+        block_distributions = generate_block_distributions(requirement, min_part_blocks)
         result: List[List[TeachingBlock]] = []
 
         for distribution in block_distributions:

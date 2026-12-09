@@ -47,6 +47,8 @@ def serialize_proposal(proposal: ScheduleProposal | None) -> Dict[str, Any] | No
         # cauen fora del seu dia preferit.
         "unjoined_consecutive": list((proposal.metadata or {}).get("unjoined_consecutive") or []),
         "preferred_day_misses": int((proposal.metadata or {}).get("preferred_day_misses") or 0),
+        # Límits cedits per poder col·locar-ho tot (dies d'assistència, repartiment en més dies).
+        "relaxations": list((proposal.metadata or {}).get("relaxations") or []),
     }
 
 

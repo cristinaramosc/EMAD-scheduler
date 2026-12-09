@@ -1287,7 +1287,7 @@ def test_group_daily_gap_count_merges_overlapping_activity_intervals():
     ) is False
 
 
-def test_non_gi_gp_groups_keep_single_gap_window_limit():
+def test_every_group_keeps_single_free_slot_limit():
     from scheduler_engine.placement_strategy import GreedyPlacementStrategy
 
     strategy = GreedyPlacementStrategy()
@@ -1334,7 +1334,7 @@ def test_non_gi_gp_groups_keep_single_gap_window_limit():
     ) is True
     assert strategy._group_daily_gap_limit_conflict_exists(
         candidate, TimeSlot(day=0, period=5), existing, context
-    ) is False
+    ) is True  # regla única: màx. 1 franja lliure al dia per a qualsevol grup
 
 
 def test_same_group_subject_is_placed_on_a_different_day():

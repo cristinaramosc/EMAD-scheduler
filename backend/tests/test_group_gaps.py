@@ -1,5 +1,5 @@
 """Cap grup pot tenir un forat de 2 o més franges (30 min) en un dia.
-Excepció: 1r COM els dimecres, que té el dinar enmig de la jornada."""
+Les franges no disponibles del grup (p. ex. el dinar) no compten com a forat."""
 
 import pytest
 
@@ -58,11 +58,18 @@ def test_the_solver_accepts_a_one_slot_hole():
     assert placements is not None and len(placements) == 2
 
 
-def test_1r_com_on_wednesday_may_have_a_long_lunch_hole():
+def _group_unavailable(group: str, first_period: int, last_period: int):
+    blocked = _blocked_teacher("x", first_period, last_period)
+    blocked.group_id = group
+    return blocked
+
+
+def test_unavailable_slots_between_classes_are_not_a_gap():
     pytest.importorskip("ortools")
-    placements = solve_requirements(
-        _requirements("1r COM"), _context("Dimecres", _forced(0, 4)), time_limit_s=10
-    )
+    # Classes a les 8:00 i a les 10:00; les franges 1-3 són no disponibles
+    # del grup (dinar): no hi ha cap forat, sigui quin sigui el grup o el dia.
+    blocked = _forced(0, 4) + [_group_unavailable("1r COM", 2, 3)]
+    placements = solve_requirements(_requirements("1r COM"), _context("Dimecres", blocked), time_limit_s=10)
 
     assert placements is not None and len(placements) == 2
 
@@ -145,13 +152,14 @@ def test_the_default_pfi_break_can_shift_a_fixed_class_by_half_an_hour():
     assert starts == {1: "8:30", 2: "9:30", 3: "12:00"}
 
 
-def test_the_default_pfi_break_does_not_shift_a_class_into_a_teacher_conflict():
+def test_the_default_pfi_break_advances_earlier_classes_when_shifting_later_ones_would_conflict():
     other = Activity(id=4, teacher="Judit", subject="Altres", group="GP", room="C", day="Dilluns", start="14:30", duration=2)
     activities = _pfi_monday(other)
 
     _breaks_use_cases()._insert_default_group_breaks(activities)
 
-    assert {activity.id: activity.start for activity in activities} == {1: "8:30", 2: "9:30", 3: "11:30", 4: "14:30"}
+    # Desplaçar el Taller xocaria amb Judit; el pati s'obre avançant 30 min la classe d'abans.
+    assert {activity.id: activity.start for activity in activities} == {1: "8:00", 2: "9:00", 3: "11:30", 4: "14:30"}
 
 
 def test_the_validation_configuration_is_computed_once_per_generation():

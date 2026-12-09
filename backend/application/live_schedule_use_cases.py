@@ -982,7 +982,40 @@ class LiveScheduleUseCases:
             free_blocks = self._MAX_DAILY_BLOCKS - used_blocks
             if free_blocks <= 0:
                 continue
+            # Primer, omple els forats entre classes (matí i tarda el mateix dia),
+            # deixant lliure el temps de dinar (1 h, o el que hi hagi si el forat
+            # és més curt) quan el forat creua el migdia.
+            lunch_from = hour_index.get(self._LUNCH_MORNING_BEFORE, 0)
+            lunch_to = hour_index.get(self._LUNCH_AFTERNOON_FROM, len(hour_names))
+            for previous, following in zip(day_activities, day_activities[1:]):
+                if blocks_needed <= 0 or free_blocks <= 0:
+                    break
+                gap_start = hour_index.get(previous.start, -1) + previous.duration
+                gap_end = hour_index.get(following.start, -1)
+                gap = gap_end - gap_start
+                if gap_start < 0 or gap <= 0:
+                    continue
+                crosses_midday = gap_start < lunch_to and gap_end > lunch_from
+                fill = gap - (min(2, gap) if crosses_midday else 0)
+                fill = min(fill, blocks_needed, free_blocks)
+                if fill <= 0:
+                    continue
+                result = self.add_manual_activity(
+                    subject=subject, day=day, start=hour_names[gap_start], duration=fill, teacher=teacher, group=group
+                )
+                if result.get("ok"):
+                    added.append({"teacher": teacher, "day": day, "start": hour_names[gap_start], "duration": fill, "subject": subject, "group": group})
+                    blocks_needed -= fill
+                    free_blocks -= fill
+            if blocks_needed <= 0:
+                break
+            day_activities = sorted(
+                (a for a in self._engine.state.all() if teacher in teacher_names(a.teacher) and a.day == day),
+                key=lambda a: hour_index.get(a.start, -1),
+            )
             chunk = min(blocks_needed, free_blocks)
+            if chunk <= 0:
+                continue
 
             placed = False
             last = day_activities[-1]

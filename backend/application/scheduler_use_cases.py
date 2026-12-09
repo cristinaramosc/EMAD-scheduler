@@ -53,7 +53,8 @@ except ModuleNotFoundError:  # pragma: no cover
 from .serializers import serialize_activity, serialize_conflict, serialize_conflicts, serialize_proposal
 
 
-RELAXED_CONFLICT_TYPES = {"group_same_subject_day", "teacher_max_days"}
+# El màxim de dies d'assistència és cedible com a últim recurs: s'accepta i es mostra a `unmet`.
+RELAXED_CONFLICT_TYPES = {"group_same_subject_day", "teacher_max_days", "teacher_max_attendance_days"}
 
 
 class SchedulerUseCases:
@@ -426,7 +427,8 @@ class SchedulerUseCases:
             baseline_conflicts = self._scheduler_engine.validate(baseline_schedule)
             baseline_keys = {self._conflict_key(conflict) for conflict in baseline_conflicts}
             compacted_activities = self._compact_without_conflicts(list(proposal.activities), baseline_keys)
-            proposal.activities = self._insert_default_group_breaks(compacted_activities)
+            default_breaks: List[tuple] = []
+            proposal.activities = self._insert_default_group_breaks(compacted_activities, default_breaks)
             positions_before_alignment = {
                 id(activity): (activity.day, activity.start) for activity in proposal.activities
             }
@@ -461,7 +463,21 @@ class SchedulerUseCases:
             self._spread_group_days(proposal.activities, assignments)
             # Els ajustos anteriors poden desfer o fer inútil el pati: es torna a
             # comprovar al final (només actua en dies amb més de 4 h seguides).
-            self._insert_default_group_breaks(proposal.activities)
+            # Aquest darrer pati es valida també en conjunt: si crea cap conflicte
+            # nou, es desfà (posicions i patis anotats).
+            keys_before = {self._conflict_key(c) for c in self._scheduler_engine.validate(self._build_schedule(list(proposal.activities)))}
+            positions_before_final = {id(a): (a.day, a.start) for a in proposal.activities}
+            breaks_before_final = list(default_breaks)
+            self._insert_default_group_breaks(proposal.activities, default_breaks)
+            keys_after = {self._conflict_key(c) for c in self._scheduler_engine.validate(self._build_schedule(list(proposal.activities)))}
+            if keys_after - keys_before:
+                for a in proposal.activities:
+                    a.day, a.start = positions_before_final[id(a)]
+                default_breaks[:] = breaks_before_final
+            proposal.metadata = {
+                **(proposal.metadata or {}),
+                "default_breaks": [list(item) for item in default_breaks],
+            }
             proposal.conflicts = self._scheduler_engine.validate(self._build_schedule(list(proposal.activities)))
         preferred_by_assignment: Dict[tuple, set] = {}
         for assignment in assignments:
@@ -533,6 +549,9 @@ class SchedulerUseCases:
         proposals.sort(
             key=lambda proposal: (
                 len(proposal.warnings),
+                # A igualtat de col·locació, la proposta amb menys conflictes dures
+                # (les regles relaxades no compten: es mostren com a incompliments).
+                len([c for c in (proposal.conflicts or []) if c.type not in RELAXED_CONFLICT_TYPES]),
                 len((proposal.metadata or {}).get("unjoined_consecutive") or []),
                 (proposal.metadata or {}).get("preferred_day_misses", 0),
                 -proposal.score,
@@ -632,12 +651,37 @@ class SchedulerUseCases:
             }
 
         self._scheduler_engine.load(accepted_schedule)
+        self._apply_default_breaks_to_restrictions((proposal.metadata or {}).get("default_breaks") or [])
         self._persist_active_schedule(clear_proposal=True)
         return {
             "ok": True,
             "message": "Proposal accepted",
             "unmet": serialize_conflicts(unmet),
         }
+
+    def _apply_default_breaks_to_restrictions(self, default_breaks: List[Any]) -> None:
+        """Posa per defecte el botó «Descans» (break_days/break_slots) dels dies on
+        la proposta acceptada ha obert un pati."""
+        if not default_breaks or getattr(self, "_academic_data_repo", None) is None:
+            return
+        for group, day, slot in default_breaks:
+            group_key = (group or "").strip().lower()
+            restriction = dict(
+                next(
+                    (
+                        item
+                        for item in self._academic_data_repo.list_group_restrictions()
+                        if (item.get("group") or "").strip().lower() == group_key
+                    ),
+                    {},
+                )
+            )
+            restriction["group"] = restriction.get("group") or group
+            restriction["break_days"] = sorted({*(restriction.get("break_days") or []), day})
+            restriction["break_slots"] = [
+                value for value in (restriction.get("break_slots") or []) if not str(value).startswith(f"{day} ")
+            ] + [slot]
+            self._academic_data_repo.upsert_group_restriction(restriction)
 
     def move_proposal_activity(
         self,
@@ -1328,8 +1372,8 @@ class SchedulerUseCases:
         return violations
 
     # L'únic grup que ha de tenir descans sí o sí (dies de 3 h o més de classe).
-    _BREAK_REQUIRED_GROUPS = ("pfi",)
-    _BREAK_MIN_CLASS_SLOTS = 6
+    _BREAK_REQUIRED_GROUPS = ("pfi", "1r apgi", "2n apgi", "1r com", "2n com")
+    _BREAK_MIN_CLASS_SLOTS = 7  # més de 3 h seguides
 
     def _missing_break_warnings(self, activities: List[Activity]) -> List[str]:
         """Avisos dels dies de PFI amb 3 h o més de classe sense cap franja de descans."""
@@ -2948,9 +2992,10 @@ class SchedulerUseCases:
 
     _MORNING_BREAK_GROUPS = {"1r apgi", "2n apgi", "pfi", "1r com", "2n com"}
     _AFTERNOON_BREAK_GROUPS = {"comú", "gp", "gi"}
-    # Grups que sempre han de tenir pati si el dia té més de 4 h seguides de classe.
-    _AUTO_BREAK_GROUPS = {"pfi", "1r apgi", "1r com"}
-    _AUTO_BREAK_MIN_RUN_SLOTS = 9  # més de 4 h = més de 8 franges de 30 min
+    # Tots els grups de matí (grau mitjà, APGI i PFI) han de tenir pati si el dia
+    # té més de 3 h seguides de classe al matí.
+    _AUTO_BREAK_GROUPS = _MORNING_BREAK_GROUPS
+    _AUTO_BREAK_MIN_RUN_SLOTS = 7  # més de 3 h = més de 6 franges de 30 min
 
     def _chain_shift_is_safe(
         self,
@@ -2990,7 +3035,31 @@ class SchedulerUseCases:
                     return False
         return True
 
-    def _insert_default_group_breaks(self, activities: List[Activity]) -> List[Activity]:
+    @staticmethod
+    def _teacher_overlap_after_shift(activities: List[Activity], shifted: List[Activity], hour_index: Dict[str, int]) -> bool:
+        """True si alguna classe desplaçada coincideix (en qualsevol franja que
+        ocupi) amb una altra activitat del mateix professor aquell dia."""
+        moved = {id(activity) for activity in shifted}
+
+        def teachers(activity: Activity) -> set:
+            return {name.strip().casefold() for name in str(activity.teacher or "").split(",") if name.strip()}
+
+        def span(activity: Activity) -> range:
+            first = hour_index.get(activity.start, -1)
+            return range(first, first + max(int(activity.duration or 1), 1))
+
+        for activity in shifted:
+            mine, mine_teachers = set(span(activity)), teachers(activity)
+            for other in activities:
+                if other is activity or other.day != activity.day or not (teachers(other) & mine_teachers):
+                    continue
+                if mine & set(span(other)):
+                    return True
+        return False
+
+    def _insert_default_group_breaks(
+        self, activities: List[Activity], breaks_out: Optional[List[tuple]] = None
+    ) -> List[Activity]:
         """Obre un buit de 30 min (descans flexible) en dies marcats a la
         restricció del grup (`break_days`), desplaçant les classes
         posteriors quan cal. No crea activitats `Descans`."""
@@ -3091,26 +3160,47 @@ class SchedulerUseCases:
             ]
             if not boundaries:
                 continue  # no es pot obrir el pati sense tallar una classe
-            insertion_idx = min(boundaries, key=lambda idx: (abs(idx - middle), idx))
 
-            to_shift = sorted(
-                (activity for activity in span_activities if hour_index[activity.start] >= insertion_idx),
-                key=lambda a: hour_index[a.start],
-                reverse=True,
-            )
-            if any(hour_index[a.start] + 1 + (a.duration or 1) > len(hour_names) for a in to_shift):
-                continue  # desplaçar-les faria sortir del graella; es queda sense descans
-            # Com al botó «Descans» manual, també es poden desplaçar 30 min les
-            # classes fixes, sempre que no xoquin amb cap professor ni aula.
-            if not self._chain_shift_is_safe(activities, to_shift, hour_names, hour_index):
-                continue
-
-            previous_starts = [(a, a.start) for a in to_shift]
-            for a in to_shift:
-                a.start = hour_names[hour_index[a.start] + 1]
-            if engine is not None and validated_keys() - baseline_keys:
-                for a, start in previous_starts:
-                    a.start = start
+            # El pati és obligatori: es prova a cada frontera possible, primer
+            # desplaçant 30 min més tard les classes posteriors i, si no es pot
+            # (classe fixa, professor no disponible, fi del dia), avançant 30 min
+            # les anteriors quan el dia no comença a la primera franja.
+            opened = False
+            for insertion_idx in sorted(set(boundaries), key=lambda idx: (abs(idx - middle), idx)):
+                tail = sorted(
+                    (activity for activity in span_activities if hour_index[activity.start] >= insertion_idx),
+                    key=lambda a: hour_index[a.start],
+                    reverse=True,
+                )
+                head = sorted(
+                    (activity for activity in span_activities if hour_index[activity.start] < insertion_idx),
+                    key=lambda a: hour_index[a.start],
+                )
+                attempts = []
+                if tail and not any(hour_index[a.start] + 1 + (a.duration or 1) > len(hour_names) for a in tail) \
+                        and self._chain_shift_is_safe(activities, tail, hour_names, hour_index):
+                    attempts.append((tail, 1, insertion_idx))
+                if head and min(hour_index[a.start] for a in head) >= 1:
+                    attempts.append((head, -1, insertion_idx - 1))
+                for to_shift, step, free_idx in attempts:
+                    previous_starts = [(a, a.start) for a in to_shift]
+                    for a in to_shift:
+                        a.start = hour_names[hour_index[a.start] + step]
+                    if self._teacher_overlap_after_shift(activities, to_shift, hour_index) or (
+                        engine is not None and validated_keys() - baseline_keys
+                    ):
+                        for a, start in previous_starts:
+                            a.start = start
+                        continue
+                    # El pati queda posat per defecte; el botó «Descans» s'activarà en
+                    # acceptar la proposta (no abans: cada proposta té els seus patis).
+                    if breaks_out is not None:
+                        breaks_out[:] = [item for item in breaks_out if item[:2] != (group, day)]
+                        breaks_out.append((group, day, f"{day} {hour_names[free_idx]}"))
+                    opened = True
+                    break
+                if opened:
+                    break
 
         return activities
 

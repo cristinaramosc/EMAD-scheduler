@@ -61,14 +61,15 @@ from .teacher_utils import teacher_names
 SolverPlacement = Tuple[int, int, int, int, int]
 
 _STRICT_GAP_GROUPS = {"gi", "gp"}
-# Cap grup pot tenir un forat de 2 o més franges en un dia (màx. 1 franja buida),
-# excepte 1r COM els dimecres, que té el dinar enmig de la jornada.
-_LUNCH_GAP_EXCEPTIONS = {("1r com", "dimecres")}
+# Cap grup pot tenir un forat de 2 o més franges en un dia (màx. 1 franja buida).
+# Les franges no disponibles del grup (p. ex. el dinar) no compten com a forat,
+# així que ja no cal cap excepció per grup/dia.
+_LUNCH_GAP_EXCEPTIONS: set = set()
 # Grups que han de tenir un descans (una franja buida enmig de la jornada) els
-# dies de 3 h o més de classe, a 1 h o més de l'inici i a 1 h 30 o més del final.
+# dies de més de 3 h de classe, a 1 h o més de l'inici i a 1 h 30 o més del final.
 # Es persegueix amb molt de pes (no és una condició dura: no sempre hi cap).
-_BREAK_GROUPS = {"pfi"}
-_BREAK_MIN_DAY_SLOTS = 6
+_BREAK_GROUPS = {"pfi", "1r apgi", "2n apgi", "1r com", "2n com"}
+_BREAK_MIN_DAY_SLOTS = 7  # més de 3 h
 _STALL_S = 6.0  # segons sense millorar (amb el voraç ja igualat) abans d'aturar la cerca
 _WEIGHT_BREAK = 4000  # per dia amb descans: més que una parella 1Q/2Q i que una consecutiva
 # Les parelles pesen molt més que l'hora: primer unir, després començar aviat.
@@ -374,6 +375,11 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                     room_blocked.add((room, act.day, p))
 
     teacher_max = {str(k).casefold(): int(v) for k, v in (config.get("teacher_max_days_constraints") or {}).items()}
+    # Els dies de classe són un subconjunt dels dies d'assistència: el límit
+    # d'assistència també limita (com a mínim) els dies de classe.
+    for key, value in (config.get("teacher_max_attendance_days_constraints") or {}).items():
+        name = str(key).casefold()
+        teacher_max[name] = min(int(value), teacher_max.get(name, int(value)))
     group_max = {}
     for key, value in (config.get("group_max_days_constraints") or {}).items():
         for name in group_names(key) or (str(key).casefold(),):
@@ -404,6 +410,15 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
 
     for idx, requirement in enumerate(requirements):
         dists = generate_block_distributions(requirement)
+        if requirement.id in (context.configuration.get("relax_requirement_ids") or ()):
+            # Últim recurs només per als requeriments que no hi caben: més dies
+            # i parts d'1 h (la norma és 1,5 h). La norma continua tenint prioritat
+            # perquè les seves distribucions van primer.
+            from dataclasses import replace
+
+            widest = max(int(requirement.max_distribution_days or 1), requirement.weekly_blocks // 2)
+            wider = replace(requirement, max_distribution_days=widest, max_days=widest)
+            dists = dists + [d for d in generate_block_distributions(wider, 2) if d not in dists]
         t_names = teacher_names(requirement.teacher_id)
         g_names = group_names(requirement.group_id)
         quarter = parent_and_quarter(requirement.group_id, requirement.subject_id)[1]
@@ -606,7 +621,10 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                 gaps = []
                 for p in range(periods):
                     gp = m.NewBoolVar(f"gap_{g}_{d}_{p}")
-                    m.AddBoolOr([occ[(g, d, p)], pre[(g, d, p)].Not(), suf[(g, d, p)].Not(), gp])
+                    if (g, d, p) in group_blocked:
+                        m.Add(gp == 0)  # franja no disponible: no és un forat
+                    else:
+                        m.AddBoolOr([occ[(g, d, p)], pre[(g, d, p)].Not(), suf[(g, d, p)].Not(), gp])
                     gaps.append(gp)
                 m.Add(sum(gaps) <= 1)
                 if g in _BREAK_GROUPS:

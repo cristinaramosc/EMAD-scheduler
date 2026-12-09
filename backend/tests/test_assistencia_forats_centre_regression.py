@@ -1,0 +1,108 @@
+from backend.models.teaching_block import TeachingBlock
+from backend.repositories.academic_data_repository import AcademicDataRepository
+from backend.scheduler_engine.models.generation_context import GenerationContext
+from backend.scheduler_engine.models.scheduled_activity import ScheduledActivity
+from backend.scheduler_engine.models.school_calendar import SchoolCalendar
+from backend.scheduler_engine.models.timeslot import TimeSlot
+from backend.scheduler_engine.placement_strategy import GreedyPlacementStrategy
+from backend.tests.test_contract_hours_and_tutoria import _class, _use_cases
+
+
+def _block(teacher="Bet", group="GP", blocks=2):
+    return TeachingBlock(
+        id="n", duration=blocks / 2, order=1, duration_blocks=blocks,
+        preferred_room_id=None, preferred_teacher_id=teacher,
+        metadata={"teacher": teacher, "group": group, "subject": "Dibuix"},
+    )
+
+
+def _act(day, period, teacher="Bet", group="X", subject="Coordinació", synthetic=False, duration=2):
+    block = _block(teacher, group, duration)
+    block.metadata["subject"] = subject
+    meta = {"synthetic": True} if synthetic else {}
+    if synthetic:
+        block.metadata["synthetic"] = True
+    return ScheduledActivity(
+        teaching_block=block, day=day, start_timeslot=TimeSlot(day=day, period=period),
+        duration=duration, teacher_id=teacher, group_id=group, metadata=meta,
+    )
+
+
+def _context(existing, **configuration):
+    return GenerationContext(
+        school_calendar=SchoolCalendar(days=[0, 1, 2], periods_per_day=12),
+        existing_scheduled_activities=tuple(existing),
+        fixed_activities=(),
+        blocked_time_slots=(),
+        configuration=configuration,
+    )
+
+
+def test_attendance_limit_counts_non_class_activities_when_placing():
+    # Bet ja ve el dilluns només per una coordinació; límit d'assistència = 1:
+    # una classe nova no pot anar a un altre dia.
+    context = _context([_act(0, 0)], teacher_max_attendance_days_constraints={"bet": 1})
+    placement = GreedyPlacementStrategy().place(_block(), context, ())
+    assert placement is not None and placement.day == 0
+
+
+def test_attendance_limit_is_hard_when_no_allowed_day_fits():
+    # Dilluns bloquejat per a Bet (activitat sintètica) i ja ve dimarts: no pot venir dimecres.
+    existing = [_act(1, 0)] + [_act(0, p, synthetic=True, duration=1) for p in range(12)]
+    context = _context(existing, teacher_max_attendance_days_constraints={"bet": 1})
+    placement = GreedyPlacementStrategy().place(_block(), context, ())
+    assert placement is not None and placement.day == 1
+
+
+def test_unavailable_slots_are_not_a_group_gap():
+    strategy = GreedyPlacementStrategy()
+    # Classes 8:00-9:00 i dinar no disponible 9:00-11:00 (4 franges): classe a les 11:00 sense forat.
+    existing = [_act(0, 0, teacher="A", group="G1", subject="Mat", duration=2)]
+    existing += [_act(0, p, teacher="", group="G1", subject="blocked", synthetic=True, duration=1) for p in range(2, 6)]
+    block = _block("B", "G1", 2)
+    assert not strategy._group_daily_gap_limit_conflict_exists(block, TimeSlot(day=0, period=6), existing, _context(existing))
+    # Però deixar 2 franges lliures reals sí que és un forat no permès.
+    assert strategy._group_daily_gap_limit_conflict_exists(block, TimeSlot(day=0, period=8), existing, _context(existing))
+
+
+def test_gap_rule_is_one_free_slot_for_every_group():
+    strategy = GreedyPlacementStrategy()
+    existing = [_act(0, 0, teacher="A", group="1r COM", subject="Mat", duration=2)]
+    block = _block("B", "1r COM", 2)
+    assert not strategy._group_daily_gap_limit_conflict_exists(block, TimeSlot(day=0, period=3), existing, _context(existing))
+    assert strategy._group_daily_gap_limit_conflict_exists(block, TimeSlot(day=0, period=4), existing, _context(existing))
+
+
+def test_centre_hours_fill_morning_afternoon_gap_and_leave_lunch():
+    repo = AcademicDataRepository()
+    repo.create_teacher({"name": "Ursula", "active": True, "center_hours": 2})
+    use_cases = _use_cases(repo)
+    use_cases.load([
+        _class(1, "Ursula", "1r COM", day="Dijous", start="10:00", duration=4),
+        _class(2, "Ursula", "1r COM", day="Dijous", start="16:00", duration=4),
+    ])
+    hour_names, hour_index = use_cases._half_hour_grid()
+    pending, added, _ = use_cases._place_extra_hours_for_teacher(
+        teacher="Ursula", subject="Hores de centre", blocks_needed=6,
+        hour_names=hour_names, hour_index=hour_index,
+    )
+    result = {"activities": use_cases.state()["activities"]}
+    filled = [a for a in added if a["day"] == "Dijous" and a["start"] == "12:00"]
+    assert filled, "les hores de centre han d'omplir el forat entre matí i tarda"
+    # Entre les 12:00 i les 16:00 queda 1 h lliure per dinar.
+    occupied = set()
+    for a in result["activities"]:
+        if a["teacher"] == "Ursula" and a["day"] == "Dijous":
+            h, m = map(int, a["start"].split(":"))
+            occupied |= set(range((h * 60 + m) // 30, (h * 60 + m) // 30 + a["duration"]))
+    free_midday = [s for s in range(24, 32) if s not in occupied]  # 12:00-16:00
+    assert len(free_midday) >= 2
+
+
+def test_centre_hours_empty_does_not_break():
+    repo = AcademicDataRepository()
+    repo.create_teacher({"name": "Ursula", "active": True, "center_hours": None})
+    use_cases = _use_cases(repo)
+    use_cases.load([_class(1, "Ursula", "1r COM", day="Dimecres", start="10:00", duration=8)])
+    result = use_cases.assign_center_and_coordination_hours()
+    assert result["ok"] is True

@@ -17,7 +17,7 @@ except ModuleNotFoundError:  # pragma: no cover
 from .models import Activity, Conflict, GenerationContext, GenerationResult, ScheduleProposal, ScheduledActivity, TimeSlot
 from .placement_strategy import GreedyPlacementStrategy, PlacementStrategy
 from .preference_policy import SchedulePreferencePolicy
-from .quarter_utils import group_names, is_valid_quarter_pair, parent_and_quarter, quarter_suffix
+from .quarter_utils import group_names, is_valid_quarter_pair, parent_and_quarter, parent_and_quarter as _parent_and_quarter, quarter_suffix
 from .solver_repair import solve_requirements, solver_available
 from .subject_utils import is_non_class_subject, is_non_lective_tutoria
 from .teacher_utils import teacher_label, teacher_names
@@ -215,6 +215,54 @@ class SchedulerGenerator:
             if repaired is not None:
                 proposals.append(repaired)
 
+        # Últim recurs: si encara hi ha blocs sense col·locar, es repeteix la
+        # generació podent (1) repartir assignatures en més dies que el màxim
+        # (parts d'1,5 h o més) i (2) cedir el màxim de dies d'assistència d'un
+        # professor. Primer es prova sempre amb tots els límits; cada cessió
+        # queda anotada a `relaxations` perquè es validi.
+        complete = any(not item.warnings for item in proposals) or (repaired is not None and not repaired.warnings)
+        if requirements_input is not None and not complete and context.configuration.get("enable_relaxation", False):
+            context.configuration["relax_attendance_days"] = True
+            context.configuration["relax_distribution_days"] = True
+            try:
+                context.configuration["use_preferred_days"] = False
+                relaxed_blocks = self._build_blocks_from_requirements(requirements_input, context)
+                context.configuration["pair_partners"] = self._build_pair_partners(relaxed_blocks, context)
+                self._consecutive_block_ids = self._consecutive_ids(context.configuration["pair_partners"])
+                before = len(proposals)
+                for ordering in most_promising(self._build_orderings(relaxed_blocks, context), 3):
+                    run(ordering, False, allow_backtracking=True)
+                # Solver exacte amb la relaxació, només per als requeriments
+                # que continuen sense col·locar.
+                if min(len(item.warnings) for item in proposals) > 0:
+                    best_now = min(proposals, key=lambda item: len(item.warnings))
+                    missing = {
+                        (str(w.get("subject")), str(w.get("group")), str(w.get("teacher")))
+                        for w in best_now.warnings
+                        if isinstance(w, dict)
+                    }
+                    context.configuration["relax_requirement_ids"] = {
+                        r.id
+                        for r in requirements_input
+                        if (str(r.subject_id), str(r.group_id), teacher_label(r.teacher_id)) in missing
+                    }
+                    relaxed_repair = self._try_solver_repair(requirements_input, context, proposals)
+                    if relaxed_repair is not None:
+                        proposals.append(relaxed_repair)
+                        if not relaxed_repair.warnings:
+                            repaired = relaxed_repair
+                for item in proposals[before:]:
+                    item.metadata = {
+                        **(item.metadata or {}),
+                        "relaxed": True,
+                        "relaxations": self._relaxations_for(item, context),
+                    }
+            finally:
+                context.configuration["relax_attendance_days"] = False
+                context.configuration["relax_distribution_days"] = False
+                context.configuration["relax_requirement_ids"] = set()
+                context.configuration["use_preferred_days"] = True
+
         proposals.sort(
             key=lambda proposal: SchedulePreferencePolicy.ranking_key(
                 hard_conflicts=len(proposal.conflicts),
@@ -303,6 +351,74 @@ class SchedulerGenerator:
 
         return sorted(distributions, key=sort_key)
 
+    @staticmethod
+    def _extended_distributions(requirement: TeachingRequirement, block_generator: BlockGenerator, more_days: bool = True) -> List[List]:
+        """Distribucions fora de la norma, només com a últim recurs: més dies
+        que el màxim declarat i/o parts d'1 h (per sota de les d'1,5 h)."""
+        from dataclasses import replace
+
+        base = {
+            tuple(block.duration_blocks for block in distribution)
+            for distribution in block_generator.generate(requirement)
+        }
+        max_days = int(requirement.max_distribution_days or 1)
+        widest = max(max_days, requirement.weekly_blocks // 2) if more_days else max_days
+        wider = replace(requirement, max_distribution_days=widest, max_days=widest)
+        return [
+            distribution
+            for distribution in block_generator.generate(wider, min_part_blocks=2)
+            if tuple(block.duration_blocks for block in distribution) not in base
+        ]
+
+    def _relaxations_for(self, proposal: ScheduleProposal, context: GenerationContext) -> List[dict]:
+        """Límits que una proposta ha hagut de cedir: s'informen com a avisos."""
+        activities = (proposal.metadata or {}).get("scheduled_activities") or []
+        found: List[dict] = []
+        limits = context.configuration.get("teacher_max_attendance_days_constraints") or {}
+        days_by_teacher: dict = {}
+        for activity in list(context.existing_scheduled_activities) + list(context.fixed_activities) + list(activities):
+            if (activity.metadata or {}).get("synthetic") or (activity.teaching_block.metadata or {}).get("synthetic"):
+                continue
+            for teacher in teacher_names(activity.teacher_id):
+                days_by_teacher.setdefault(teacher.casefold(), set()).add(activity.day)
+        for teacher, limit in limits.items():
+            used = days_by_teacher.get(str(teacher).casefold(), set())
+            if int(limit) > 0 and len(used) > int(limit):
+                found.append({"type": "teacher_max_attendance_days", "teacher": teacher, "limit": int(limit), "days": len(used)})
+        totals: dict = {}
+        for activity in activities:
+            rid = (activity.teaching_block.metadata or {}).get("requirement_id")
+            if rid is not None:
+                totals[rid] = totals.get(rid, 0) + (activity.duration or 0)
+        for activity in activities:
+            meta = activity.teaching_block.metadata or {}
+            rid = meta.get("requirement_id")
+            explicit = meta.get("allowed_session_lengths")
+            if rid is not None and not explicit and (activity.duration or 0) < 3 <= totals.get(rid, 0):
+                found.append({
+                    "type": "session_length",
+                    "subject": meta.get("subject"),
+                    "group": meta.get("group"),
+                    "duration_hours": (activity.duration or 0) / 2,
+                    "minimum_hours": 1.5,
+                })
+        by_requirement: dict = {}
+        for activity in activities:
+            meta = activity.teaching_block.metadata or {}
+            if meta.get("requirement_id") is not None and meta.get("max_distribution_days"):
+                entry = by_requirement.setdefault(meta["requirement_id"], [meta, set()])
+                entry[1].add(activity.day)
+        for meta, used in by_requirement.values():
+            if len(used) > int(meta["max_distribution_days"]):
+                found.append({
+                    "type": "distribution_days",
+                    "subject": meta.get("subject"),
+                    "group": meta.get("group"),
+                    "limit": int(meta["max_distribution_days"]),
+                    "days": len(used),
+                })
+        return found
+
     def _widest_balanced_distribution(self, distributions: Sequence[List]) -> List:
         """Tria la distribució que fa servir MÉS dies (el màxim permès per la
         restricció "Màx. dies per repartir") i, entre aquestes, la més
@@ -355,7 +471,16 @@ class SchedulerGenerator:
                 # primer, el bloc únic com a últim recurs) contra el
                 # calendari/restriccions reals, i es queda amb la primera
                 # que aconsegueix col·locar-se sencera.
-                for distribution in self._order_distributions_by_preference(distributions):
+                candidate_distributions = self._order_distributions_by_preference(distributions)
+                # Parts d'1 h (sota la norma d'1,5 h) amb els mateixos dies: només si
+                # cap distribució normal hi cap; i amb `relax_distribution_days`,
+                # també repartir en més dies que el màxim.
+                extra = self._extended_distributions(
+                    requirement, block_generator, more_days=bool(context.configuration.get("relax_distribution_days"))
+                )
+                if context.configuration.get("enable_relaxation", False):
+                    candidate_distributions = candidate_distributions + self._order_distributions_by_preference(extra)
+                for distribution in candidate_distributions:
                     candidate_teaching_blocks = [
                         TeachingBlock(
                             id=block.id,
@@ -1282,7 +1407,7 @@ class SchedulerGenerator:
     _LUNCH_SLOTS = 2
     # Cap grup pot tenir un forat de 2 o més franges en un dia, excepte 1r COM
     # els dimecres (el dinar enmig de la jornada). Un forat d'una franja és vàlid.
-    _LUNCH_GAP_EXCEPTIONS = {("1r com", "dimecres")}
+    _LUNCH_GAP_EXCEPTIONS: set = set()  # les franges no disponibles ja no compten com a forat
 
     def _group_gap_violations(self, proposal: ScheduleProposal, context: GenerationContext) -> int:
         """Nombre de (grup, dia) amb un forat de 2 o més franges a la proposta."""
@@ -1297,19 +1422,45 @@ class SchedulerGenerator:
         day_names = [str(name or "").strip().casefold() for name in (context.configuration.get("day_names") or [])]
 
         result = {}
-        for group, per_day in self._group_day_intervals(activities).items():
-            for day, intervals in per_day.items():
-                if (str(group).casefold(), day_names[day] if 0 <= day < len(day_names) else "") in self._LUNCH_GAP_EXCEPTIONS:
-                    result[(group, day)] = 0
-                    continue
-                merged: list = []
-                for start, end in sorted(intervals):
-                    if merged and start <= merged[-1][1]:
-                        merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-                    else:
-                        merged.append((start, end))
-                holes = [(merged[i - 1][1], merged[i][0]) for i in range(1, len(merged))]
-                result[(group, day)] = sum(end - start for start, end in holes)
+        # Franges no disponibles de cada grup (p. ex. dinar): no són un forat.
+        unavailable: dict = {}
+        for blocked_activity in context.existing_scheduled_activities:
+            if not (blocked_activity.metadata or {}).get("synthetic"):
+                continue
+            for name in group_names(blocked_activity.group_id):
+                for period in range(
+                    blocked_activity.start_timeslot.period,
+                    blocked_activity.start_timeslot.period + blocked_activity.duration,
+                ):
+                    unavailable.setdefault(str(name).casefold(), set()).add((blocked_activity.day, period))
+        def quarter_of(activity) -> Optional[str]:
+            return _parent_and_quarter(activity.group_id, (activity.teaching_block.metadata or {}).get("subject"))[1]
+
+        def compute(view_activities) -> None:
+            for group, per_day in self._group_day_intervals(view_activities).items():
+                for day, intervals in per_day.items():
+                    if (str(group).casefold(), day_names[day] if 0 <= day < len(day_names) else "") in self._LUNCH_GAP_EXCEPTIONS:
+                        result[(group, day)] = result.get((group, day), 0)
+                        continue
+                    merged: list = []
+                    for start, end in sorted(intervals):
+                        if merged and start <= merged[-1][1]:
+                            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                        else:
+                            merged.append((start, end))
+                    holes = [(merged[i - 1][1], merged[i][0]) for i in range(1, len(merged))]
+                    blocked = unavailable.get(str(group).casefold(), set())
+                    free = sum(1 for start, end in holes for period in range(start, end) if (day, period) not in blocked)
+                    result[(group, day)] = max(result.get((group, day), 0), free)
+
+        # Els forats es compten per quadrimestre: l'1Q i el 2Q no se solapen i una
+        # classe de l'altre quadrimestre no pot tapar el forat d'aquest.
+        quarters = {quarter_of(activity) for activity in activities} - {None}
+        if not quarters:
+            compute(activities)
+        else:
+            for view in sorted(quarters):
+                compute([activity for activity in activities if quarter_of(activity) in (None, view)])
         return result
 
     def _gap_score(self, activities: Sequence[ScheduledActivity], context: GenerationContext) -> tuple:
@@ -1631,6 +1782,9 @@ class SchedulerGenerator:
                     context,
                     rest + placed,
                     TimeSlot(day=activity.day, period=new_period),
+                    # Els estats intermedis poden tenir un forat transitori;
+                    # el resultat final es comprova amb `metrics()` (cap forat nou).
+                    skip_group_gap_check=True,
                 )
                 if placement is None:
                     valid = False

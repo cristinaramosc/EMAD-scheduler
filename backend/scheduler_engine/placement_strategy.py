@@ -12,6 +12,7 @@ except ModuleNotFoundError:  # pragma: no cover
 from .constraints.group_time_window import get_group_time_window
 from .constraints.group_max_days import get_group_max_days
 from .constraints.group_same_subject_day import is_split_allowed, split_allowed_keys
+from .constraints.teacher_max_attendance_days import get_teacher_max_attendance_days
 from .constraints.teacher_max_days import get_teacher_max_days
 from .subject_utils import is_non_class_subject, is_non_lective_tutoria
 from .models import GenerationContext, ScheduledActivity, TimeSlot
@@ -58,6 +59,28 @@ class GreedyPlacementStrategy(PlacementStrategy):
     _DAY_NAMES_CA = ["dilluns", "dimarts", "dimecres", "dijous", "divendres", "dissabte", "diumenge"]
 
     def place(
+        self,
+        teaching_block: TeachingBlock,
+        context: GenerationContext,
+        current_scheduled_activities: Sequence[ScheduledActivity],
+        excluded_days: Optional[set] = None,
+    ) -> Optional[ScheduledActivity]:
+        placement = self._place_strict_then_relaxed(teaching_block, context, current_scheduled_activities, excluded_days)
+        return placement
+
+    def _place_strict_then_relaxed(self, teaching_block, context, current_scheduled_activities, excluded_days):
+        """Primer amb tots els límits; només si no hi cap i la generació ho
+        permet (`relax_attendance_days`), cedeix el màxim de dies d'assistència."""
+        placement = self._place_core(teaching_block, context, current_scheduled_activities, excluded_days)
+        if placement is not None or not context.configuration.get("relax_attendance_days"):
+            return placement
+        context.configuration["_attendance_relaxed_now"] = True
+        try:
+            return self._place_core(teaching_block, context, current_scheduled_activities, excluded_days)
+        finally:
+            context.configuration["_attendance_relaxed_now"] = False
+
+    def _place_core(
         self,
         teaching_block: TeachingBlock,
         context: GenerationContext,
@@ -394,12 +417,18 @@ class GreedyPlacementStrategy(PlacementStrategy):
             return 0, 0
 
         intervals = []
+        blocked_periods: set = set()
         for activity in all_activities:
             if activity.day != day:
                 continue
             if not self._groups_overlap(group_id, activity.group_id):
                 continue
-            intervals.append((activity.start_timeslot.period, activity.start_timeslot.period + activity.duration))
+            span = (activity.start_timeslot.period, activity.start_timeslot.period + activity.duration)
+            if self._is_synthetic_activity(activity):
+                # Franja no disponible del grup (p. ex. dinar): no és classe ni forat.
+                blocked_periods.update(range(*span))
+                continue
+            intervals.append(span)
 
         intervals.append((slot.period, slot.period + required_slots))
         intervals.sort()
@@ -415,7 +444,11 @@ class GreedyPlacementStrategy(PlacementStrategy):
         gap_slots = 0
         gap_windows = 0
         for index in range(1, len(merged_intervals)):
-            gap = merged_intervals[index][0] - merged_intervals[index - 1][1]
+            gap = sum(
+                1
+                for period in range(merged_intervals[index - 1][1], merged_intervals[index][0])
+                if period not in blocked_periods
+            )
             if gap > 0:
                 gap_slots += gap
                 gap_windows += 1
@@ -476,14 +509,34 @@ class GreedyPlacementStrategy(PlacementStrategy):
             return False
 
         required_slots = teaching_block.duration_blocks or 1
-        gap_slots, gap_windows = self._daily_gap_counts(
-            group_id, start_slot.day, start_slot, required_slots, activities
-        )
-        strict_gap_groups = {"gi", "gp"}
-        group_names_normalized = {normalize_group_name(name) for name in group_names(group_id)}
-        if group_names_normalized.intersection(strict_gap_groups):
-            return gap_slots > 1
-        return gap_windows > 1
+
+        # Els forats es compten per quadrimestre: una classe d'1Q i una de 2Q no
+        # se solapen, i una no ha de tapar el forat que l'altra deixa al seu.
+        def quarter_of(group, subject):
+            return _parent_and_quarter(group, subject)[1]
+
+        candidate_quarter = quarter_of(group_id, (teaching_block.metadata or {}).get("subject"))
+        quarters_in_play = {candidate_quarter} - {None}
+        for activity in activities:
+            if activity.day == start_slot.day and self._groups_overlap(group_id, activity.group_id):
+                quarters_in_play.add(quarter_of(activity.group_id, (activity.teaching_block.metadata or {}).get("subject")))
+        quarters_in_play -= {None}
+
+        views = sorted(quarters_in_play) or [None]
+        for view in views:
+            if view is not None and candidate_quarter not in (None, view):
+                continue
+            visible = activities if view is None else [
+                activity
+                for activity in activities
+                if quarter_of(activity.group_id, (activity.teaching_block.metadata or {}).get("subject")) in (None, view)
+            ]
+            gap_slots, _gap_windows = self._daily_gap_counts(group_id, start_slot.day, start_slot, required_slots, visible)
+            # Regla única per a tots els grups: com a màxim una franja lliure al
+            # dia (pati o descans); les franges no disponibles no compten.
+            if gap_slots > 1:
+                return True
+        return False
 
     @staticmethod
     def _is_synthetic_activity(activity: ScheduledActivity) -> bool:
@@ -1430,6 +1483,28 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 }
             }
             if start_slot.day not in used_days and len(used_days) >= max_days:
+                return True
+
+        # Màxim de dies d'assistència: límit estricte que compta qualsevol
+        # activitat del professor (classe, tutoria, coordinació, reunions,
+        # hores de centre), no només les classes.
+        if context.configuration.get("_attendance_relaxed_now"):
+            return False
+        attendance_constraints = context.configuration.get("teacher_max_attendance_days_constraints")
+        for teacher_name in teacher_ids:
+            max_attendance = get_teacher_max_attendance_days(teacher_name, attendance_constraints)
+            if max_attendance is None:
+                continue
+
+            attendance_days = {
+                activity.day
+                for activity in activities
+                if not self._is_synthetic_activity(activity)
+                and teacher_name.casefold() in {
+                    name.casefold() for name in teacher_names(activity.teacher_id)
+                }
+            }
+            if start_slot.day not in attendance_days and len(attendance_days) >= max_attendance:
                 return True
 
         return False

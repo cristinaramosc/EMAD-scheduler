@@ -376,10 +376,16 @@ def test_first_year_morning_group_gets_a_pati_when_more_than_4_hours_in_a_row():
     assert _starts(activities) == {1: "8:00", 2: "10:30", 3: "12:30"}
 
 
-def test_no_pati_when_the_day_has_at_most_4_hours_in_a_row():
+def test_no_pati_when_the_day_has_at_most_3_hours_in_a_row():
+    activities = [_act(1, "A", "8:00", group="1r APGI", duration=3), _act(2, "B", "9:30", group="1r APGI", duration=3)]
+    _pati_use_cases()._insert_default_group_breaks(activities)
+    assert _starts(activities) == {1: "8:00", 2: "9:30"}
+
+
+def test_morning_group_gets_a_pati_with_more_than_3_hours_in_a_row():
     activities = [_act(1, "A", "8:00", group="1r APGI", duration=4), _act(2, "B", "10:00", group="1r APGI", duration=4)]
     _pati_use_cases()._insert_default_group_breaks(activities)
-    assert _starts(activities) == {1: "8:00", 2: "10:00"}
+    assert _starts(activities) == {1: "8:00", 2: "10:30"}
 
 
 def test_no_pati_when_a_gap_already_splits_the_day():
@@ -391,10 +397,44 @@ def test_no_pati_when_a_gap_already_splits_the_day():
     assert _starts(activities) == {1: "8:00", 2: "11:30"}
 
 
-def test_second_year_groups_do_not_get_an_automatic_pati():
+def test_second_year_morning_groups_also_get_the_automatic_pati():
     activities = [_act(1, "A", "8:00", group="2n COM", duration=6), _act(2, "B", "11:00", group="2n COM", duration=6)]
     _pati_use_cases()._insert_default_group_breaks(activities)
-    assert _starts(activities) == {1: "8:00", 2: "11:00"}
+    assert _starts(activities) == {1: "8:00", 2: "11:30"}
+
+
+def test_afternoon_groups_do_not_get_the_automatic_morning_pati():
+    activities = [_act(1, "A", "15:00", group="GP", duration=4), _act(2, "B", "17:00", group="GP", duration=4)]
+    _pati_use_cases()._insert_default_group_breaks(activities)
+    assert _starts(activities) == {1: "15:00", 2: "17:00"}
+
+
+def test_default_pati_is_reported_and_turns_the_break_button_on_when_accepted():
+    class _Repo:
+        def __init__(self):
+            self.saved = {}
+
+        def list_group_restrictions(self):
+            return [dict(v) for v in self.saved.values()]
+
+        def upsert_group_restriction(self, record):
+            self.saved[record["group"].lower()] = dict(record)
+
+        def active_teacher_restrictions(self):
+            return []
+
+    uc = _pati_use_cases()
+    uc._academic_data_repo = _Repo()
+    activities = [_act(1, "A", "8:00", group="1r COM", duration=4), _act(2, "B", "10:00", group="1r COM", duration=4)]
+    breaks = []
+    uc._insert_default_group_breaks(activities, breaks)
+    # Generar no toca les restriccions (cada proposta té els seus patis)...
+    assert uc._academic_data_repo.saved == {}
+    assert breaks == [("1r COM", "Dilluns", "Dilluns 10:00")]
+    # ...i en acceptar-la el botó de descans queda posat.
+    uc._apply_default_breaks_to_restrictions(breaks)
+    saved = uc._academic_data_repo.saved["1r com"]
+    assert saved["break_days"] == ["Dilluns"] and saved["break_slots"] == ["Dilluns 10:00"]
 
 
 def test_requirements_with_an_assigned_room_are_ordered_first():
