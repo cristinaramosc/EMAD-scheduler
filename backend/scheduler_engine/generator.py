@@ -135,7 +135,9 @@ class SchedulerGenerator:
             scheduled_activities = self._repair_group_gaps(scheduled_activities, context)
             scheduled_activities = self._balance_group_days(scheduled_activities, context)
             scheduled_activities = self._arrange_quarter_activities(scheduled_activities, context)
+            scheduled_activities = self._align_quarter_pair_starts(scheduled_activities, context)
             scheduled_activities = self._arrange_consecutive_pairs(scheduled_activities, context)
+            scheduled_activities = self._arrange_support_activities(scheduled_activities, context)
             scheduled_activities = self._repair_group_gaps(scheduled_activities, context)
             if not scheduled_activities and placement_warnings:
                 # Totes les passades fallen sobre els mateixos blocs: es
@@ -1709,6 +1711,59 @@ class SchedulerGenerator:
                     break
         return options
 
+    def _arrange_support_activities(
+        self,
+        activities: List[ScheduledActivity],
+        context: GenerationContext,
+    ) -> List[ScheduledActivity]:
+        """Col·loca una activitat marcada com a suport dins l'interval de
+        l'activitat principal, mantenint les mateixes comprovacions del motor.
+        """
+        pairs = context.configuration.get("support_pairs") or []
+        if not pairs or not activities:
+            return activities
+
+        activities = list(activities)
+        strategy = self._placement_strategy
+
+        def find(key):
+            subject, group, teacher = key
+            return [
+                item for item in activities
+                if str((item.teaching_block.metadata or {}).get("subject") or "").strip().casefold() == str(subject).strip().casefold()
+                and str(item.group_id or "").strip().casefold() == str(group).strip().casefold()
+                and str(item.teacher_id or "").strip().casefold() == str(teacher).strip().casefold()
+            ]
+
+        for pair in pairs:
+            mains = find(pair["main"])
+            supports = find(pair["support"])
+            for main in mains:
+                main_start = main.start_timeslot.period
+                main_end = main_start + main.duration
+                for support in supports:
+                    support_start = support.start_timeslot.period
+                    support_end = support_start + support.duration
+                    if main_start <= support_start and support_end <= main_end and main.day == support.day:
+                        continue
+                    if support.duration > main.duration:
+                        continue
+                    rest = [item for item in activities if item is not support]
+                    placement = strategy.place_at_slot(
+                        support.teaching_block,
+                        context,
+                        rest,
+                        TimeSlot(day=main.day, period=main_start),
+                    )
+                    if placement is None:
+                        continue
+                    if placement.start_timeslot.period < main_start:
+                        continue
+                    if placement.start_timeslot.period + placement.duration > main_end:
+                        continue
+                    activities = [item for item in rest if item is not main] + [main, placement]
+        return activities
+
     def _arrange_consecutive_pairs(
         self,
         activities: List[ScheduledActivity],
@@ -1822,6 +1877,46 @@ class SchedulerGenerator:
             if valid:
                 options.append(rest + placed)
         return options
+
+    def _align_quarter_pair_starts(
+        self,
+        activities: List[ScheduledActivity],
+        context: GenerationContext,
+    ) -> List[ScheduledActivity]:
+        """Alinia les parelles 1Q/2Q del mateix grup al començament més
+        primerenc, conservant les durades i passant totes les restriccions.
+        """
+        activities = list(activities)
+        strategy = self._placement_strategy
+
+        for first in [item for item in activities if self._quarter_of(item) == "1q"]:
+            for second in [item for item in activities if self._quarter_of(item) == "2q"]:
+                if first.day != second.day:
+                    continue
+                if not (self._parent_group_set(first) & self._parent_group_set(second)):
+                    continue
+                if first.start_timeslot.period == second.start_timeslot.period:
+                    continue
+                later = first if first.start_timeslot.period > second.start_timeslot.period else second
+                earlier = second if later is first else first
+                if not (self._is_quarter_movable(later)):
+                    continue
+                rest = [item for item in activities if item is not later]
+                placement = strategy.place_at_slot(
+                    later.teaching_block,
+                    context,
+                    rest,
+                    TimeSlot(day=later.day, period=earlier.start_timeslot.period),
+                )
+                if placement is None:
+                    continue
+                trial = rest + [placement]
+                if (
+                    self._teacher_gap_slots_total(trial) <= self._teacher_gap_slots_total(activities)
+                    and self._group_gap_slots_total(trial) <= self._group_gap_slots_total(activities)
+                ):
+                    activities = trial
+        return activities
 
     def _arrange_quarter_activities(
         self,

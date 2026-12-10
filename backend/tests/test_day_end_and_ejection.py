@@ -176,6 +176,69 @@ def test_a_group_hole_larger_than_one_slot_is_closed_by_shifting_classes():
     assert _holes(repaired) <= 1
 
 
+def test_real_afternoon_group_holes_are_compacted_to_at_most_one_slot():
+    generator = SchedulerGenerator()
+    real_cases = [
+        ("GI", [(15, 19), (21, 25)]),       # 17:30-19:00
+        ("Comú", [(18, 22), (23, 25)]),      # 17:00-18:00
+        ("Comú", [(15, 19), (21, 27)]),      # 17:30-20:30
+    ]
+
+    for group, intervals in real_cases:
+        activities = [
+            _placed(_block(f"{group}-{index}", group, f"T{index}", end - start), start)
+            for index, (start, end) in enumerate(intervals)
+        ]
+        repaired = generator._repair_group_gaps(
+            activities,
+            _context_with(27, {"hour_names": _hours("21:30")}),
+        )
+        spans = sorted(
+            (item.start_timeslot.period, item.start_timeslot.period + item.duration)
+            for item in repaired
+        )
+        holes = sum(
+            max(0, spans[index + 1][0] - spans[index][1])
+            for index in range(len(spans) - 1)
+        )
+        assert holes <= 1
+
+
+def test_quarter_pair_with_different_durations_starts_at_the_same_slot():
+    generator = SchedulerGenerator()
+    one = _placed(_block("Ll. Tec. Audio UF3 1Q", "GI", "Alfred", 8), period=18)
+    two = _placed(_block("Ll. Tec. Audio UF3 2Q", "GI", "Alfred", 6), period=19)
+    context = _context_with(27, {"hour_names": _hours("21:30")})
+
+    arranged = generator._align_quarter_pair_starts([one, two], context)
+    starts = {
+        item.teaching_block.metadata["subject"]: item.start_timeslot.period
+        for item in arranged
+    }
+
+    assert starts["Ll. Tec. Audio UF3 1Q"] == starts["Ll. Tec. Audio UF3 2Q"]
+
+
+def test_support_activity_is_moved_inside_its_main_activity():
+    generator = SchedulerGenerator()
+    main = _placed(_block("Obra Final", "2n APGI", "Inno", 4), period=14)
+    support = _placed(_block("Obra Final", "2n APGI", "Bego", 2), period=18)
+    context = _context_with(27, {
+        "hour_names": _hours("21:30"),
+        "support_pairs": [{
+            "main": ("Obra Final", "2n APGI", "Inno"),
+            "support": ("Obra Final", "2n APGI", "Bego"),
+        }],
+    })
+
+    arranged = generator._arrange_support_activities([main, support], context)
+    support_result = next(item for item in arranged if item.teacher_id == "Bego")
+
+    assert support_result.day == main.day
+    assert support_result.start_timeslot.period == main.start_timeslot.period
+    assert support_result.start_timeslot.period + support_result.duration <= main.start_timeslot.period + main.duration
+
+
 def test_group_gap_repair_never_moves_fixed_activities_and_can_be_disabled():
     generator = SchedulerGenerator()
     fixed_a = _placed(_block("fixa-a", "G1", "T1", 4, fixed=True), period=0)
