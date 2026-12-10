@@ -199,3 +199,27 @@ def test_move_is_accepted_when_schedule_already_has_unrelated_conflicts():
     moved = next(item for item in shared_engine.state.all() if item.id == 1)
     assert moved.day == "Tuesday"
     assert moved.start == "08:00"
+
+
+def test_reflow_search_stops_when_time_budget_is_exhausted(monkeypatch):
+    """Arrossegar una classe no pot quedar-se minuts pensant: si la cerca de
+    recol·locació esgota el temps, el moviment es dóna per no vàlid."""
+    from backend.application.scheduler_use_cases import SchedulerUseCases
+    from backend.dependencies import get_scheduler_use_cases
+
+    use_cases = get_scheduler_use_cases()
+
+    def build():
+        first = Activity(id=1, teacher="Joan", subject="Dibuix", group="1A", room="",
+                         day="Dilluns", start="8:00", duration=4)
+        second = Activity(id=2, teacher="Maria", subject="Música", group="1A", room="",
+                          day="Dilluns", start="10:00", duration=4)
+        return first, second
+
+    first, second = build()
+    assert use_cases._reflow_activity_list([first, second], first, "Dilluns", "10:00", set()) is True
+
+    monkeypatch.setattr(SchedulerUseCases, "_REFLOW_SEARCH_TIME_S", 0.0)
+    first, second = build()
+    assert use_cases._reflow_activity_list([first, second], first, "Dilluns", "10:00", set()) is False
+    assert (first.day, first.start) == ("Dilluns", "8:00")

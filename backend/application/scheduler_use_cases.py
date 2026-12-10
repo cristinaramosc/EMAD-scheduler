@@ -58,6 +58,10 @@ RELAXED_CONFLICT_TYPES = {"group_same_subject_day", "teacher_max_days", "teacher
 
 
 class SchedulerUseCases:
+    # Temps màxim (s) de la cerca de recol·locació quan es mou una classe amb
+    # arrossegar: passat aquest temps es dóna el moviment per no vàlid.
+    _REFLOW_SEARCH_TIME_S = 3.0
+
 
     @staticmethod
     def _conflict_key(conflict: Any) -> tuple:
@@ -864,7 +868,11 @@ class SchedulerUseCases:
         )
         candidate_positions = [(candidate_day, candidate_hour) for candidate_day in [day] + [value for value in day_names if value != day] for candidate_hour in preferred_hours]
 
+        deadline = _time.monotonic() + self._REFLOW_SEARCH_TIME_S
+
         def search(depth: int = 0) -> bool:
+            if _time.monotonic() > deadline:
+                return False
             current_blockers = blockers()
             if not current_blockers:
                 return True
@@ -886,7 +894,11 @@ class SchedulerUseCases:
                 blocker.day, blocker.start = original
             return False
 
-        if search():
+        # Les restriccions no canvien durant la cerca: la configuració es
+        # calcula un sol cop (abans es recalculava a cada pas de la cerca).
+        with self._frozen_configuration():
+            found = search()
+        if found:
             return True
         for item in activities:
             item.day, item.start = original_positions[item.id]
