@@ -106,3 +106,24 @@ def test_centre_hours_empty_does_not_break():
     use_cases.load([_class(1, "Ursula", "1r COM", day="Dimecres", start="10:00", duration=8)])
     result = use_cases.assign_center_and_coordination_hours()
     assert result["ok"] is True
+
+
+def test_centre_hours_leave_two_and_three_lunch_slots():
+    repo = AcademicDataRepository()
+    repo.create_teacher({"name": "Ursula", "active": True, "center_hours": 4})
+    use_cases = _use_cases(repo)
+    use_cases.load([
+        _class(1, "Ursula", "1r COM", day="Dijous", start="10:00", duration=4),
+        _class(2, "Ursula", "1r COM", day="Dijous", start="14:00", duration=4),
+        _class(3, "Ursula", "1r COM", day="Divendres", start="10:00", duration=2),
+        _class(4, "Ursula", "1r COM", day="Divendres", start="13:30", duration=4),
+    ])
+    hour_names, hour_index = use_cases._half_hour_grid()
+
+    pending, added, _exceeded = use_cases._place_extra_hours_for_teacher(
+        teacher="Ursula", subject="Hores de centre", blocks_needed=2,
+        hour_names=hour_names, hour_index=hour_index,
+    )
+
+    assert pending == 0
+    assert added

@@ -1033,7 +1033,8 @@ class LiveScheduleUseCases:
                 if gap_start < 0 or gap <= 0:
                     continue
                 crosses_midday = gap_start < lunch_to and gap_end > lunch_from
-                fill = gap - (min(2, gap) if crosses_midday else 0)
+                lunch_slots = 3 if gap >= 6 else 2
+                fill = gap - (min(lunch_slots, gap) if crosses_midday else 0)
                 fill = min(fill, blocks_needed, free_blocks)
                 if fill <= 0:
                     continue
