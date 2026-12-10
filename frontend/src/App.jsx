@@ -1017,10 +1017,8 @@ export default function App() {
     setError("");
     setSuccessMessage("");
     try {
-      const response = await fetch(`${API_URL}/scheduler/load`, {
+      const response = await fetch(`${API_URL}/scheduler/clear-active`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify([]),
       });
       if (!response.ok) {
         throw new Error("No s'ha pogut buidar l'horari.");
@@ -4140,9 +4138,9 @@ export default function App() {
                   clearActiveSchedule();
                 }}
                 disabled={isLoading || isSaving || isGenerating}
-                title="Esborra totes les activitats de l'horari actiu (no toca les dades acadèmiques)"
+                title="Només buida l'horari actiu i les propostes; conserva totes les dades acadèmiques i el document Excel"
               >
-                🗑️ Buida l'horari
+                🗑️ Buida només l'horari
               </button>
               <button
                 type="button"

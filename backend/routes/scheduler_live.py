@@ -4,12 +4,12 @@ from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
 if __package__ and __package__.startswith("backend"):
-    from backend.dependencies import get_live_schedule_use_cases
+    from backend.dependencies import get_live_schedule_use_cases, get_scheduler_use_cases
     from backend.schemas.scheduler import ManualActivityDTO, MoveDTO, ToggleGroupBreakDTO
     from backend.services.schedule_exporter import build_schedule_export
     from backend.services.schedule_pdf_exporter import build_schedule_pdf
 else:  # pragma: no cover
-    from dependencies import get_live_schedule_use_cases
+    from dependencies import get_live_schedule_use_cases, get_scheduler_use_cases
     from schemas.scheduler import ManualActivityDTO, MoveDTO, ToggleGroupBreakDTO
     from services.schedule_exporter import build_schedule_export
     from services.schedule_pdf_exporter import build_schedule_pdf
@@ -21,6 +21,15 @@ router = APIRouter(prefix="/scheduler")
 def load(activities: List[Dict]):
     use_cases = get_live_schedule_use_cases()
     return use_cases.load(activities)
+
+
+@router.post("/clear-active")
+def clear_active_schedule():
+    """Buida només l'horari actiu i les propostes; no toca les dades acadèmiques."""
+    live_use_cases = get_live_schedule_use_cases()
+    result = live_use_cases.load([])
+    get_scheduler_use_cases().clear_proposals()
+    return {"ok": True, **result}
 
 
 @router.get("/state")

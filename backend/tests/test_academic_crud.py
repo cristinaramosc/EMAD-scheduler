@@ -43,6 +43,42 @@ def test_create_assignment_and_sessions_and_generate():
     assert body["statistics"]["source"] == "academic_workbook"
 
 
+def test_clear_active_schedule_preserves_academic_data():
+    reset_dependencies()
+    repo = get_academic_data_repo()
+    repo.apply_snapshot({
+        "teachers": [{"name": "Ada"}],
+        "groups": [{"name": "1A"}],
+        "subjects": [{"name": "Disseny"}],
+    })
+    repo.create_canonical_assignment({
+        "teacher": "Ada",
+        "subject": "Disseny",
+        "group": "1A",
+        "weekly_hours": 2.0,
+    })
+    get_live_schedule_use_cases().load([{
+        "id": 1,
+        "teacher": "Ada",
+        "subject": "Disseny",
+        "group": "1A",
+        "room": "A-01",
+        "day": "Dilluns",
+        "start": "8:00",
+        "duration": 1,
+    }])
+
+    response = TestClient(app).post("/scheduler/clear-active")
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert get_live_schedule_use_cases().state()["activities"] == []
+    assert repo.summary()["teachers"] == 1
+    assert repo.summary()["groups"] == 1
+    assert repo.summary()["subjects"] == 1
+    assert repo.summary()["teaching_assignments"] == 1
+
+
 def test_clear_all_removes_schedule_academic_data_and_requirements():
     reset_dependencies()
     repo = get_academic_data_repo()
