@@ -2604,7 +2604,9 @@ export default function App() {
           }
           setError(message);
         } else {
-          setError("No s'ha pogut moure l'activitat.");
+          setError(data.detail
+            ? `No s'ha pogut moure l'activitat. ${data.detail}`
+            : "No s'ha pogut moure l'activitat.");
         }
         return false;
       }

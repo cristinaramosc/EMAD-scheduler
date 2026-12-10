@@ -548,3 +548,20 @@ def test_same_subject_same_day_same_teacher_with_group_break_no_conflict():
         break_slots={"2n com": ["Dijous 10:00"]},
     )
     assert not [c for c in conflicts if c.type == "group_same_subject_day"]
+
+
+def test_moving_a_quarter_activity_moves_and_validates_its_partner():
+    use_cases = _build_live_use_cases()
+    use_cases.load([
+        {"id": 1, "teacher": "Alfred", "subject": "Mitjans informàtics 1Q", "group": "2n APGI",
+         "room": "R1", "day": "Divendres", "start": "11:30", "duration": 4},
+        {"id": 2, "teacher": "Alfred", "subject": "Packaging 2Q", "group": "2n APGI",
+         "room": "R1", "day": "Divendres", "start": "13:00", "duration": 4},
+    ])
+
+    result = use_cases.move(1, "Divendres", "10:30")
+
+    assert result["ok"] is True
+    activities = {item["id"]: item for item in use_cases.state()["activities"]}
+    assert activities[1]["start"] == "10:30"
+    assert activities[2]["start"] == "10:30"

@@ -9,7 +9,7 @@ try:
     from backend.scheduler_engine.models.activity import Activity
     from backend.scheduler_engine.models.schedule import Schedule
     from backend.repositories.academic_data_repository import AcademicDataRepository
-    from backend.scheduler_engine.quarter_utils import group_names, is_valid_quarter_pair, parent_and_quarter as _parent_and_quarter
+    from backend.scheduler_engine.quarter_utils import group_names, is_valid_quarter_pair, parent_and_quarter as _parent_and_quarter, quarter_suffix
     from backend.scheduler_engine.teacher_utils import teacher_names
     from backend.scheduler_engine.subject_utils import FIXED_MEETING_BLOCKS, FIXED_MEETING_DAY, is_tutoria_subject
     from backend.services.contract_hours import contract_hours
@@ -20,7 +20,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from scheduler_engine.models.activity import Activity
     from scheduler_engine.models.schedule import Schedule
     from repositories.academic_data_repository import AcademicDataRepository
-    from scheduler_engine.quarter_utils import group_names, is_valid_quarter_pair, parent_and_quarter as _parent_and_quarter
+    from scheduler_engine.quarter_utils import group_names, is_valid_quarter_pair, parent_and_quarter as _parent_and_quarter, quarter_suffix
     from scheduler_engine.teacher_utils import teacher_names
     from scheduler_engine.subject_utils import FIXED_MEETING_BLOCKS, FIXED_MEETING_DAY, is_tutoria_subject
     from services.contract_hours import contract_hours
@@ -202,6 +202,33 @@ class LiveScheduleUseCases:
         self._engine.load(schedule)
         self._persist_active_schedule(clear_proposal=True)
 
+    def _quarter_partner(self, activity: Activity) -> Optional[Activity]:
+        quarter = quarter_suffix(activity.subject)
+        if quarter not in {"1q", "2q"}:
+            return None
+        teacher_names = {
+            str(name).strip().casefold()
+            for name in str(activity.teacher or "").split(",")
+            if str(name).strip()
+        }
+        for candidate in self._engine.state.all():
+            if candidate.id == activity.id:
+                continue
+            candidate_quarter = quarter_suffix(candidate.subject)
+            if candidate_quarter == quarter or candidate_quarter not in {"1q", "2q"}:
+                continue
+            if not is_valid_quarter_pair(activity.group, activity.subject, candidate.group, candidate.subject):
+                continue
+            candidate_teachers = {
+                str(name).strip().casefold()
+                for name in str(candidate.teacher or "").split(",")
+                if str(name).strip()
+            }
+            if teacher_names and candidate_teachers and teacher_names.isdisjoint(candidate_teachers):
+                continue
+            return candidate
+        return None
+
     def move(self, activity_id: int, day: str, start: str) -> Dict[str, Any]:
         self._ensure_active_schedule_from_proposal()
         activity = next((item for item in self._engine.state.all() if item.id == activity_id), None)
@@ -212,13 +239,18 @@ class LiveScheduleUseCases:
                 **self.state(),
             }
 
+        partner = self._quarter_partner(activity)
+        moved = [activity]
+        if partner is not None:
+            moved.append(partner)
+
         baseline_conflicts = self._engine.validate()
         baseline_keys = {self._conflict_key(conflict) for conflict in baseline_conflicts}
 
-        previous_day = activity.day
-        previous_start = activity.start
-        activity.day = day
-        activity.start = start
+        previous_positions = {item.id: (item.day, item.start) for item in moved}
+        for item in moved:
+            item.day = day
+            item.start = start
 
         conflicts = self._engine.validate()
         new_conflicts = [
@@ -226,8 +258,8 @@ class LiveScheduleUseCases:
         ]
 
         if new_conflicts:
-            activity.day = previous_day
-            activity.start = previous_start
+            for item in moved:
+                item.day, item.start = previous_positions[item.id]
             return {
                 "ok": False,
                 "error": "validation_failed",
@@ -251,8 +283,13 @@ class LiveScheduleUseCases:
 
         baseline_keys = {self._conflict_key(conflict) for conflict in self._engine.validate()}
         original_positions = {item.id: (item.day, item.start) for item in activities}
-        target.day = day
-        target.start = start
+        moved_targets = [target]
+        partner = self._quarter_partner(target)
+        if partner is not None:
+            moved_targets.append(partner)
+        for item in moved_targets:
+            item.day = day
+            item.start = start
         visited = set()
 
         def conflicts_to_move() -> List[Activity]:
