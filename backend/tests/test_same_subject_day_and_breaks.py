@@ -550,6 +550,36 @@ def test_same_subject_same_day_same_teacher_with_group_break_no_conflict():
     assert not [c for c in conflicts if c.type == "group_same_subject_day"]
 
 
+def test_support_activity_is_contained_and_does_not_conflict():
+    support_pair = [{
+        "main": ("Obra Final", "2n APGI", "Inno"),
+        "support": ("Obra Final", "2n APGI", "Bego"),
+    }]
+    main = _act(1, "Obra Final", "15:00", group="2n APGI", day="Divendres", teacher="Inno", duration=4)
+    support = _act(2, "Obra Final", "15:00", group="2n APGI", day="Divendres", teacher="Bego", duration=2)
+
+    conflicts = _engine_conflicts([main, support], support_pairs=support_pair)
+
+    assert not [c for c in conflicts if c.type in {"teacher_conflict", "group_conflict", "group_same_subject_day"}]
+
+
+def test_support_teacher_cannot_have_another_class_in_the_supported_slot():
+    support_pair = [{
+        "main": ("Obra Final", "2n APGI", "Inno"),
+        "support": ("Obra Final", "2n APGI", "Bego"),
+    }]
+    conflicts = _engine_conflicts(
+        [
+            _act(1, "Obra Final", "15:00", group="2n APGI", teacher="Inno", duration=4),
+            _act(2, "Obra Final", "15:00", group="2n APGI", teacher="Bego", duration=2),
+            _act(3, "Mòdul", "15:30", group="1r APGI", teacher="Bego", duration=2),
+        ],
+        support_pairs=support_pair,
+    )
+
+    assert any(c.type == "teacher_conflict" for c in conflicts)
+
+
 def test_moving_a_quarter_activity_moves_and_validates_its_partner():
     use_cases = _build_live_use_cases()
     use_cases.load([

@@ -7,11 +7,13 @@ try:
     from backend.scheduler_engine.models import Conflict
     from backend.scheduler_engine.teacher_utils import teacher_label, teacher_names
     from backend.scheduler_engine.quarter_utils import quarter_suffix
+    from backend.scheduler_engine.constraints.group_same_subject_day import is_support_pair
 except ModuleNotFoundError:  # pragma: no cover
     from scheduler_engine.constraints.base import Constraint
     from scheduler_engine.models import Conflict
     from scheduler_engine.teacher_utils import teacher_label, teacher_names
     from scheduler_engine.quarter_utils import quarter_suffix
+    from scheduler_engine.constraints.group_same_subject_day import is_support_pair
 
 
 class TeacherConflictConstraint(Constraint):
@@ -20,6 +22,7 @@ class TeacherConflictConstraint(Constraint):
     def validate(self, schedule):
         conflicts = []
         occupied = {}
+        support_pairs = getattr(schedule, "configuration", {}).get("support_pairs", ()) if hasattr(schedule, "configuration") else ()
 
         for activity in schedule.all():
             activity_teachers = teacher_names(activity.teacher)
@@ -34,6 +37,12 @@ class TeacherConflictConstraint(Constraint):
                     if previous is None:
                         continue
                     if previous.id != activity.id:
+                        if is_support_pair(
+                            support_pairs,
+                            (str(previous.subject or "").strip().casefold(), str(previous.group or "").strip().casefold(), str(previous.teacher or "").strip().casefold()),
+                            (str(activity.subject or "").strip().casefold(), str(activity.group or "").strip().casefold(), str(activity.teacher or "").strip().casefold()),
+                        ):
+                            continue
                         # Excepció: un professor pot fer una activitat de 1Q
                         # i una altra de 2Q a la mateixa franja horària, ja
                         # que mai coincideixen en el temps real (són

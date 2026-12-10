@@ -81,6 +81,9 @@ SUBJECT_COLUMNS = [
     ("fixed_start", "Hora fixa (opcional, p.ex. 9:00)"),
     ("consecutive_subject", "Consecutiva amb - Assignatura (opcional)"),
     ("consecutive_teacher", "Consecutiva amb - Professor (opcional, per desdoblats)"),
+    ("support_subject", "Suport dins - Assignatura principal (opcional)"),
+    ("support_group", "Suport dins - Grup principal (opcional)"),
+    ("support_teacher", "Suport dins - Professor principal (opcional)"),
     ("preferred_day", "Dia preferit (opcional; Cap = sense preferència explícita)"),
 ]
 
@@ -188,6 +191,22 @@ def _text_to_consecutive_group(subject: Any, teacher: Any) -> str:
     return f"{subject_text}::{teacher_text}" if teacher_text else subject_text
 
 
+def _support_group_to_text(value: Any) -> tuple:
+    parts = [part.strip() for part in str(value or "").split("::")]
+    if len(parts) == 3:
+        return parts[0], parts[1], parts[2]
+    return "", "", ""
+
+
+def _text_to_support_group(subject: Any, group: Any, teacher: Any) -> str:
+    subject_text = str(subject or "").strip()
+    group_text = str(group or "").strip()
+    teacher_text = str(teacher or "").strip()
+    if not subject_text or not group_text or not teacher_text:
+        return ""
+    return f"{subject_text}::{group_text}::{teacher_text}"
+
+
 def _write_sheet(workbook: Workbook, title: str, columns, rows: List[Dict[str, Any]], note: str = "") -> None:
     sheet = workbook.create_sheet(title=title)
 
@@ -278,6 +297,7 @@ def _subject_rows(repo: AcademicDataRepository) -> List[Dict[str, Any]]:
     rows = []
     for assignment in repo.active_canonical_assignments():
         consecutive_subject, consecutive_teacher = _consecutive_group_to_text(assignment.get("consecutive_group"))
+        support_subject, support_group, support_teacher = _support_group_to_text(assignment.get("support_group"))
         rows.append({
             "subject": assignment.get("subject", ""),
             "group": assignment.get("group", ""),
@@ -290,6 +310,9 @@ def _subject_rows(repo: AcademicDataRepository) -> List[Dict[str, Any]]:
             "fixed_start": assignment.get("fixed_start", ""),
             "consecutive_subject": consecutive_subject,
             "consecutive_teacher": consecutive_teacher,
+            "support_subject": support_subject,
+            "support_group": support_group,
+            "support_teacher": support_teacher,
             "preferred_day": assignment.get("preferred_day", ""),
         })
     return rows
@@ -508,6 +531,7 @@ def import_workbook(repo: AcademicDataRepository, file_bytes: bytes) -> Dict[str
             "fixed_day": str(row.get("fixed_day") or "").strip(),
             "fixed_start": str(row.get("fixed_start") or "").strip(),
             "consecutive_group": _text_to_consecutive_group(row.get("consecutive_subject"), row.get("consecutive_teacher")),
+            "support_group": _text_to_support_group(row.get("support_subject"), row.get("support_group"), row.get("support_teacher")),
             "preferred_day": str(row.get("preferred_day") or "").strip(),
         })
         assignments_created += 1

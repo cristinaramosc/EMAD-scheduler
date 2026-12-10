@@ -11,7 +11,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from backend.models.teaching_block import TeachingBlock
 from .constraints.group_time_window import get_group_time_window
 from .constraints.group_max_days import get_group_max_days
-from .constraints.group_same_subject_day import group_break_between, is_split_allowed, split_allowed_keys
+from .constraints.group_same_subject_day import group_break_between, is_support_pair, is_split_allowed, split_allowed_keys
 from .constraints.teacher_max_attendance_days import get_teacher_max_attendance_days
 from .constraints.teacher_max_days import get_teacher_max_days
 from .subject_utils import is_non_class_subject, is_non_lective_tutoria
@@ -1316,7 +1316,20 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 if not self._declared_consecutive_pair(
                     teaching_block, existing_subject, activity.group_id, activity.teacher_id, context
                 ):
-                    return True
+                    if not is_support_pair(
+                        context.configuration.get("support_pairs") or () if context else (),
+                        (
+                            str(candidate_subject or "").strip().casefold(),
+                            str(group_id or "").strip().casefold(),
+                            str(teaching_block.preferred_teacher_id or "").strip().casefold(),
+                        ),
+                        (
+                            str(existing_subject or "").strip().casefold(),
+                            str(activity.group_id or "").strip().casefold(),
+                            str(activity.teacher_id or "").strip().casefold(),
+                        ),
+                    ):
+                        return True
             activity_end = activity.start_timeslot.period + activity.duration
             candidate_end = start_slot.period + required_slots
             if start_slot.period < activity_end and candidate_end > activity.start_timeslot.period:
@@ -1328,6 +1341,20 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 # el temps real, són trimestres/quadrimestres diferents.
                 if is_valid_quarter_pair(
                     group_id, candidate_subject, activity.group_id, existing_subject
+                ):
+                    continue
+                if is_support_pair(
+                    context.configuration.get("support_pairs") or (),
+                    (
+                        str(candidate_subject or "").strip().casefold(),
+                        str(group_id or "").strip().casefold(),
+                        str(teaching_block.preferred_teacher_id or "").strip().casefold(),
+                    ),
+                    (
+                        str(existing_subject or "").strip().casefold(),
+                        str(activity.group_id or "").strip().casefold(),
+                        str(activity.teacher_id or "").strip().casefold(),
+                    ),
                 ):
                     continue
 
@@ -1385,6 +1412,20 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 existing_teachers = set(str(name).strip().casefold() for name in (
                     activity.teacher_id or ""
                 ).split(",") if str(name).strip())
+                if is_support_pair(
+                    (context.configuration.get("support_pairs") or ()) if context else (),
+                    (
+                        str(metadata.get("subject") or "").strip().casefold(),
+                        str(group_id or "").strip().casefold(),
+                        str(teaching_block.preferred_teacher_id or metadata.get("teacher") or "").strip().casefold(),
+                    ),
+                    (
+                        str(existing_subject or "").strip().casefold(),
+                        str(existing_group or "").strip().casefold(),
+                        str(activity.teacher_id or "").strip().casefold(),
+                    ),
+                ):
+                    continue
                 if candidate_teachers and existing_teachers and candidate_teachers.isdisjoint(existing_teachers):
                     continue
                 hour_names = (

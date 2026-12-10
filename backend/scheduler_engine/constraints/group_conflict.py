@@ -12,6 +12,7 @@ try:
         parent_and_quarter as _parent_and_quarter,
     )
     from backend.scheduler_engine.subject_utils import is_non_lective_tutoria
+    from backend.scheduler_engine.constraints.group_same_subject_day import is_support_pair
 except ModuleNotFoundError:  # pragma: no cover
     from scheduler_engine.constraints.base import Constraint
     from scheduler_engine.models import Conflict
@@ -22,6 +23,7 @@ except ModuleNotFoundError:  # pragma: no cover
         parent_and_quarter as _parent_and_quarter,
     )
     from scheduler_engine.subject_utils import is_non_lective_tutoria
+    from scheduler_engine.constraints.group_same_subject_day import is_support_pair
 
 # Nota: `normalize_group_name`, `_parent_and_quarter` (alias de
 # `parent_and_quarter`) i `is_valid_quarter_pair` vivien abans com a còpies
@@ -64,6 +66,7 @@ class GroupConflictConstraint(Constraint):
         raw_split_groups = getattr(schedule, "configuration", {}).get("split_groups", set()) if hasattr(schedule, "configuration") else set()
         split_groups = {normalize_group_name(name) for name in raw_split_groups}
         reported_conflicts = set()
+        support_pairs = getattr(schedule, "configuration", {}).get("support_pairs", ()) if hasattr(schedule, "configuration") else ()
 
         for activity in schedule.all():
             if not activity.group or not activity.day or not activity.start:
@@ -85,6 +88,12 @@ class GroupConflictConstraint(Constraint):
 
                     for previous in bucket:
                         if previous.id == activity.id:
+                            continue
+                        if is_support_pair(
+                            support_pairs,
+                            (str(previous.subject or "").strip().casefold(), str(previous.group or "").strip().casefold(), str(previous.teacher or "").strip().casefold()),
+                            (str(activity.subject or "").strip().casefold(), str(activity.group or "").strip().casefold(), str(activity.teacher or "").strip().casefold()),
+                        ):
                             continue
 
                         if is_valid_quarter_pair(

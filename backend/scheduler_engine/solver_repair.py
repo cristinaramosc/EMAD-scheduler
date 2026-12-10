@@ -49,6 +49,7 @@ from .placement_strategy import GreedyPlacementStrategy
 from .constraints.group_same_subject_day import (
     declared_pair_keys,
     is_declared_pair,
+    is_support_pair,
     is_split_allowed,
     split_allowed_keys,
 )
@@ -327,6 +328,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
     # Assignatures ja col·locades (fixes) per grup: el mateix dia no s'hi pot repetir.
     declared = declared_pair_keys(config)
     split_keys = split_allowed_keys(config)
+    support_pairs = config.get("support_pairs") or ()
     placed_same_subject = defaultdict(list)  # (grup, assignatura) -> [(dia, subject, group, teacher)]
     for act in context.existing_scheduled_activities:
         act_subject = (act.teaching_block.metadata or {}).get("subject")
@@ -364,6 +366,12 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                      str(requirement.teacher_id or "").strip().casefold()),
                     (str(other_subject).strip().casefold(), str(other_group or "").strip().casefold(),
                      str(other_teacher or "").strip().casefold()),
+                ):
+                    continue
+                if is_support_pair(
+                    support_pairs,
+                    (str(subject).strip().casefold(), str(requirement.group_id or "").strip().casefold(), str(requirement.teacher_id or "").strip().casefold()),
+                    (str(other_subject).strip().casefold(), str(other_group or "").strip().casefold(), str(other_teacher or "").strip().casefold()),
                 ):
                     continue
                 requirement_teachers = {
@@ -544,6 +552,12 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                      str(first.teacher_id or "").strip().casefold()),
                     (str(second.subject_id).strip().casefold(), str(second.group_id or "").strip().casefold(),
                      str(second.teacher_id or "").strip().casefold()),
+                ):
+                    continue
+                if is_support_pair(
+                    support_pairs,
+                    (str(first.subject_id).strip().casefold(), str(first.group_id or "").strip().casefold(), str(first.teacher_id or "").strip().casefold()),
+                    (str(second.subject_id).strip().casefold(), str(second.group_id or "").strip().casefold(), str(second.teacher_id or "").strip().casefold()),
                 ):
                     continue
                 teachers_i, teachers_j = set(infos[i]["teachers"]), set(infos[j]["teachers"])

@@ -32,6 +32,7 @@ def _seeded_repo() -> AcademicDataRepository:
         "group": "2n COM",
         "weekly_hours": 2,
         "consecutive_group": "GPP::Jordi",
+        "support_group": "GPP::2n COM::Jordi",
     })
     return repo
 
@@ -136,6 +137,7 @@ def test_export_then_import_round_trips_tutor_split_capacity_lengths_and_consecu
     # La forma "Assignatura::Professor" es reconstrueix a partir de les dues
     # columnes llegibles del full de càlcul.
     assert assignments["FOL"]["consecutive_group"] == "GPP::Jordi"
+    assert assignments["FOL"]["support_group"] == "GPP::2n COM::Jordi"
 
 
 def test_import_still_works_with_an_older_workbook_missing_the_new_columns():

@@ -75,6 +75,23 @@ def is_split_allowed(keys: Set[Tuple[str, str, str]], first: Tuple[str, str, str
     return bool(keys) and first == second and first in keys
 
 
+def is_support_pair(
+    pairs: Optional[Iterable[Dict[str, Any]]],
+    first: Tuple[str, str, str],
+    second: Tuple[str, str, str],
+) -> bool:
+    for pair in pairs or ():
+        main = pair.get("main") or ()
+        support = pair.get("support") or ()
+        if len(main) != 3 or len(support) != 3:
+            continue
+        main_key = _key(*main)
+        support_key = _key(*support)
+        if frozenset({main_key, support_key}) == frozenset({first, second}):
+            return True
+    return False
+
+
 def group_break_between(
     configuration: Optional[Dict[str, Any]],
     group: Optional[str],
@@ -152,6 +169,7 @@ class GroupSameSubjectDayConstraint(Constraint):
         pairs = declared_pair_keys(configuration)
         split_groups = {normalize_group_name(name) for name in configuration.get("split_groups") or ()}
         split_keys = split_allowed_keys(configuration)
+        support_pairs = configuration.get("support_pairs") or ()
 
         buckets: Dict[Tuple[str, str, str], List[Any]] = {}
         for activity in schedule.all():
@@ -172,7 +190,7 @@ class GroupSameSubjectDayConstraint(Constraint):
             first = items[0]
             label = next((item.group for item in items if str(item.group).strip().casefold() == name), name)
             for other in items[1:]:
-                if self._exempt(first, other, pairs, split_groups, name, split_keys, configuration):
+                if self._exempt(first, other, pairs, split_groups, name, split_keys, configuration, support_pairs):
                     continue
                 pair_id = (min(first.id, other.id), max(first.id, other.id))
                 if pair_id in reported:
@@ -203,6 +221,7 @@ class GroupSameSubjectDayConstraint(Constraint):
         group_name: str,
         split_keys=frozenset(),
         configuration=None,
+        support_pairs=(),
     ) -> bool:
         if is_valid_quarter_pair(first.group, first.subject, other.group, other.subject):
             return True
@@ -219,6 +238,12 @@ class GroupSameSubjectDayConstraint(Constraint):
         ):
             return True
         if getattr(first, "fixed", False) and getattr(other, "fixed", False):
+            return True
+        if is_support_pair(
+            support_pairs,
+            _key(first.subject, first.group, first.teacher),
+            _key(other.subject, other.group, other.teacher),
+        ):
             return True
         first_teacher = str(first.teacher or "").strip().casefold()
         other_teacher = str(other.teacher or "").strip().casefold()

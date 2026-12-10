@@ -2629,6 +2629,7 @@ class SchedulerUseCases:
             # Parelles "Consecutiva amb": exceptuades de la regla "una assignatura
             # no es repeteix el mateix dia al grup".
             "consecutive_pairs": self._consecutive_pairs_configuration(),
+            "support_pairs": self._support_pairs_configuration(),
             "same_day_split": self._same_day_split_configuration(
                 self._academic_data_repo.active_canonical_assignments() if self._academic_data_repo else []
             ),
@@ -2651,6 +2652,32 @@ class SchedulerUseCases:
                     str(assignment.get("teacher") or "").strip(),
                 ))
         return keys
+
+    def _support_pairs_configuration(self) -> List[Dict[str, Any]]:
+        """Associa una assignació de suport amb l'activitat principal.
+        El camp intern `support_group` es guarda com
+        `assignatura::grup::professor principal`.
+        """
+        if not self._academic_data_repo:
+            return []
+        pairs = []
+        for support in self._academic_data_repo.active_canonical_assignments():
+            reference = str(support.get("support_group") or "").strip()
+            if not reference:
+                continue
+            parts = [part.strip() for part in reference.split("::")]
+            if len(parts) != 3:
+                continue
+            main_subject, main_group, main_teacher = parts
+            pairs.append({
+                "main": (main_subject, main_group, main_teacher),
+                "support": (
+                    str(support.get("subject") or "").strip(),
+                    str(support.get("group") or "").strip(),
+                    str(support.get("teacher") or "").strip(),
+                ),
+            })
+        return pairs
 
     def _consecutive_pairs_configuration(self) -> List[Dict[str, Any]]:
         if not self._academic_data_repo:
