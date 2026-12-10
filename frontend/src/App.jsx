@@ -753,6 +753,12 @@ export default function App() {
   const [error, setError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
 
+  useEffect(() => {
+    if (!error) return undefined;
+    const timer = setTimeout(() => setError(""), 5000);
+    return () => clearTimeout(timer);
+  }, [error]);
+
   // Els avisos d'èxit són temporals: surten com un "toast" i desapareixen sols.
   useEffect(() => {
     if (!successMessage) return undefined;
@@ -4159,7 +4165,16 @@ export default function App() {
         </div>
       </header>
 
-      {error && <div className="notice notice--toast notice--error">{error}</div>}
+      {error && (
+        <div
+          className="notice notice--toast notice--error"
+          onClick={() => setError("")}
+          style={{ cursor: "pointer" }}
+          title="Clica per tancar"
+        >
+          {error}
+        </div>
+      )}
       {successMessage && <div className="notice notice--toast notice--success">{successMessage}</div>}
       {isSaving && <div className="notice notice--toast">Desant moviment</div>}
 

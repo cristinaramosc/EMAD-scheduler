@@ -218,7 +218,6 @@ button.primary:hover:not(:disabled) {
   margin: 0;
   max-width: min(640px, 90vw);
   padding: 8px 18px;
-  pointer-events: none;
   position: fixed;
   top: 12px;
   transform: translateX(-50%);
