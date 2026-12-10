@@ -17,7 +17,8 @@ except ModuleNotFoundError:  # pragma: no cover
 from .models import Activity, Conflict, GenerationContext, GenerationResult, ScheduleProposal, ScheduledActivity, TimeSlot
 from .placement_strategy import GreedyPlacementStrategy, PlacementStrategy
 from .preference_policy import SchedulePreferencePolicy
-from .quarter_utils import group_names, is_valid_quarter_pair, parent_and_quarter, parent_and_quarter as _parent_and_quarter, quarter_suffix
+from .quarter_utils import group_names, is_valid_quarter_pair, normalize_group_name, parent_and_quarter, parent_and_quarter as _parent_and_quarter, quarter_suffix
+from .constraints.group_same_subject_day import group_break_between
 from .solver_repair import solve_requirements, solver_available
 from .subject_utils import is_non_class_subject, is_non_lective_tutoria
 from .teacher_utils import teacher_label, teacher_names
@@ -678,9 +679,37 @@ class SchedulerGenerator:
             if violation[0] == "same_subject":
                 _kind, group, subject, day = violation
                 day_label = day_names[day] if 0 <= day < len(day_names) else f"dia {day + 1}"
-                carried_warnings.append(
-                    f"No es compleix: l'assignatura {subject} es repeteix {day_label} al grup {group}."
-                )
+                items = [
+                    activity for activity in scheduled_activities
+                    if activity.day == day_label
+                    and normalize_group_name(
+                        (activity.teaching_block.metadata or {}).get("subject")
+                    ) == normalize_group_name(subject)
+                    and group in group_names(activity.group_id)
+                ]
+                actual_conflict = False
+                for position, first in enumerate(items):
+                    for other in items[position + 1:]:
+                        first_teacher = str(first.teacher_id or "").strip().casefold()
+                        other_teacher = str(other.teacher_id or "").strip().casefold()
+                        if first_teacher and other_teacher and first_teacher != other_teacher:
+                            continue
+                        if group_break_between(
+                            context.configuration,
+                            group,
+                            day_label,
+                            first.start,
+                            other.start,
+                        ):
+                            continue
+                        actual_conflict = True
+                        break
+                    if actual_conflict:
+                        break
+                if actual_conflict:
+                    carried_warnings.append(
+                        f"No es compleix: l'assignatura {subject} es repeteix {day_label} al grup {group}."
+                    )
             elif violation[0] == "teacher_days":
                 _kind, teacher, limit, extra = violation
                 carried_warnings.append(

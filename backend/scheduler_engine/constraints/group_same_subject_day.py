@@ -75,6 +75,70 @@ def is_split_allowed(keys: Set[Tuple[str, str, str]], first: Tuple[str, str, str
     return bool(keys) and first == second and first in keys
 
 
+def group_break_between(
+    configuration: Optional[Dict[str, Any]],
+    group: Optional[str],
+    day: Optional[str],
+    first_start: Optional[str],
+    second_start: Optional[str],
+) -> bool:
+    """Indica si hi ha un descans guardat del grup entre dues franges."""
+    configuration = configuration or {}
+    group_key = str(group or "").strip().casefold()
+    day_key = str(day or "").strip().casefold()
+    if not group_key or not day_key or not first_start or not second_start:
+        return False
+
+    def minutes(value: Any) -> Optional[int]:
+        text = str(value or "").strip()
+        if ":" not in text:
+            return None
+        hour, _, minute = text.partition(":")
+        try:
+            return int(hour) * 60 + int(minute)
+        except ValueError:
+            return None
+
+    first = minutes(first_start)
+    second = minutes(second_start)
+    if first is None or second is None:
+        return False
+    low, high = sorted((first, second))
+
+    raw_breaks = configuration.get("break_slots") or {}
+    if isinstance(raw_breaks, dict):
+        for name, slots in raw_breaks.items():
+            if str(name).strip().casefold() != group_key:
+                continue
+            for slot in slots or ():
+                slot_text = str(slot).strip()
+                if " " not in slot_text:
+                    continue
+                slot_day, slot_start = slot_text.rsplit(" ", 1)
+                break_minute = minutes(slot_start)
+                if slot_day.strip().casefold() == day_key and break_minute is not None:
+                    if low < break_minute < high:
+                        return True
+
+    day_names = [str(name).strip().casefold() for name in (configuration.get("day_names") or ())]
+    hour_names = [str(name).strip().casefold() for name in (configuration.get("hour_names") or ())]
+    indexed_breaks = configuration.get("group_break_slots") or {}
+    for name, slots in indexed_breaks.items():
+        if str(name).strip().casefold() != group_key:
+            continue
+        try:
+            day_index = day_names.index(day_key)
+        except ValueError:
+            continue
+        for slot_day, slot_hour in slots:
+            if slot_day != day_index or slot_hour >= len(hour_names):
+                continue
+            break_minute = minutes(hour_names[slot_hour])
+            if break_minute is not None and low < break_minute < high:
+                return True
+    return False
+
+
 def individual_groups(group: Optional[str], subject: Optional[str]) -> Tuple[str, ...]:
     parent, _ = parent_and_quarter(group, subject)
     return group_names(parent) or ((parent,) if parent else ())
@@ -108,7 +172,7 @@ class GroupSameSubjectDayConstraint(Constraint):
             first = items[0]
             label = next((item.group for item in items if str(item.group).strip().casefold() == name), name)
             for other in items[1:]:
-                if self._exempt(first, other, pairs, split_groups, name, split_keys):
+                if self._exempt(first, other, pairs, split_groups, name, split_keys, configuration):
                     continue
                 pair_id = (min(first.id, other.id), max(first.id, other.id))
                 if pair_id in reported:
@@ -131,7 +195,15 @@ class GroupSameSubjectDayConstraint(Constraint):
         return conflicts
 
     @staticmethod
-    def _exempt(first, other, pairs: Set[frozenset], split_groups: Set[str], group_name: str, split_keys=frozenset()) -> bool:
+    def _exempt(
+        first,
+        other,
+        pairs: Set[frozenset],
+        split_groups: Set[str],
+        group_name: str,
+        split_keys=frozenset(),
+        configuration=None,
+    ) -> bool:
         if is_valid_quarter_pair(first.group, first.subject, other.group, other.subject):
             return True
         if is_declared_pair(
@@ -148,11 +220,18 @@ class GroupSameSubjectDayConstraint(Constraint):
             return True
         if getattr(first, "fixed", False) and getattr(other, "fixed", False):
             return True
-        if normalize_group_name(group_name) in split_groups:
-            first_teacher = str(first.teacher or "").strip().casefold()
-            other_teacher = str(other.teacher or "").strip().casefold()
-            if first_teacher and other_teacher and first_teacher != other_teacher:
-                return True
+        first_teacher = str(first.teacher or "").strip().casefold()
+        other_teacher = str(other.teacher or "").strip().casefold()
+        if first_teacher and other_teacher and first_teacher != other_teacher:
+            return True
+        if group_break_between(
+            configuration,
+            group_name,
+            getattr(first, "day", None),
+            getattr(first, "start", None),
+            getattr(other, "start", None),
+        ):
+            return True
         return False
 
     @staticmethod

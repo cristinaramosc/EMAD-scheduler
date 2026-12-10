@@ -46,7 +46,12 @@ except ModuleNotFoundError:  # pragma: no cover
 
 from .models import GenerationContext
 from .placement_strategy import GreedyPlacementStrategy
-from .constraints.group_same_subject_day import declared_pair_keys, is_declared_pair, is_split_allowed, split_allowed_keys
+from .constraints.group_same_subject_day import (
+    declared_pair_keys,
+    is_declared_pair,
+    is_split_allowed,
+    split_allowed_keys,
+)
 from .quarter_utils import (
     group_names,
     is_valid_quarter_pair,
@@ -322,8 +327,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
     # Assignatures ja col·locades (fixes) per grup: el mateix dia no s'hi pot repetir.
     declared = declared_pair_keys(config)
     split_keys = split_allowed_keys(config)
-    split_groups = {normalize_group_name(name) for name in (config.get("split_groups") or ())}
-    placed_same_subject = defaultdict(list)  # (grup, assignatura) -> [(dia, subject, group, teacher)]
+    placed_same_subject = defaultdict(list)  # (grup, assignatura) -> [(dia, subject, group, teacher, start)]
     for act in context.existing_scheduled_activities:
         act_subject = (act.teaching_block.metadata or {}).get("subject")
         if (act.metadata or {}).get("synthetic") or not act_subject or is_non_class_subject(act_subject):
@@ -332,7 +336,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             continue
         for g in group_names(act.group_id):
             placed_same_subject[(g, normalize_group_name(act_subject))].append(
-                (act.day, act_subject, act.group_id, act.teacher_id)
+                (act.day, act_subject, act.group_id, act.teacher_id, act.start)
             )
 
     def same_subject_days(requirement, g_names) -> set:
@@ -341,7 +345,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             return set()
         days_taken = set()
         for g in g_names:
-            for day, other_subject, other_group, other_teacher in placed_same_subject.get(
+            for day, other_subject, other_group, other_teacher, other_start in placed_same_subject.get(
                 (g, normalize_group_name(subject)), ()
             ):
                 if is_valid_quarter_pair(requirement.group_id, subject, other_group, other_subject):
@@ -361,6 +365,18 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                     (str(other_subject).strip().casefold(), str(other_group or "").strip().casefold(),
                      str(other_teacher or "").strip().casefold()),
                 ):
+                    continue
+                requirement_teachers = {
+                    str(name).strip().casefold()
+                    for name in str(requirement.teacher_id or "").split(",")
+                    if str(name).strip()
+                }
+                existing_teachers = {
+                    str(name).strip().casefold()
+                    for name in str(other_teacher or "").split(",")
+                    if str(name).strip()
+                }
+                if requirement_teachers and existing_teachers and requirement_teachers.isdisjoint(existing_teachers):
                     continue
                 days_taken.add(day)
         return days_taken
@@ -530,10 +546,9 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                      str(second.teacher_id or "").strip().casefold()),
                 ):
                     continue
-                if g in split_groups:
-                    teachers_i, teachers_j = set(infos[i]["teachers"]), set(infos[j]["teachers"])
-                    if teachers_i and teachers_j and teachers_i.isdisjoint(teachers_j):
-                        continue
+                teachers_i, teachers_j = set(infos[i]["teachers"]), set(infos[j]["teachers"])
+                if teachers_i and teachers_j and teachers_i.isdisjoint(teachers_j):
+                    continue
                 same_subject_pairs.append((i, j))
                 for d in range(days):
                     vs_i, vs_j = by_req_day.get((i, d)), by_req_day.get((j, d))

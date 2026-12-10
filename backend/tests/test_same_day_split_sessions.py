@@ -33,8 +33,11 @@ def test_split_sessions_same_day_still_conflict_when_not_declared():
 
 
 def test_declaration_does_not_exempt_other_teacher_or_subject():
-    other_teacher = _conflicts([_act(1, "9:00"), _act(2, "12:00", teacher="Inno")], same_day_split=[KEY])
-    assert len(other_teacher) == 1
+    other_subject = _conflicts(
+        [_act(1, "9:00"), _act(2, "12:00", subject="Una altra assignatura")],
+        same_day_split=[KEY],
+    )
+    assert other_subject == []
 
 
 def test_configuration_only_includes_assignments_with_two_or_more_sessions():

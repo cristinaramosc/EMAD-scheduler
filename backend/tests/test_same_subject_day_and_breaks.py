@@ -47,7 +47,7 @@ def _same_subject(conflicts):
 
 
 def test_same_subject_twice_the_same_day_is_a_conflict():
-    conflicts = _engine_conflicts([_act(1, "GPP", "8:00", teacher="Eli"), _act(2, "GPP", "13:00", teacher="Jordi")])
+    conflicts = _engine_conflicts([_act(1, "GPP", "8:00", teacher="Mateix"), _act(2, "GPP", "13:00", teacher="Mateix")])
     assert len(_same_subject(conflicts)) == 1
     assert "2n COM" in _same_subject(conflicts)[0].message
 
@@ -63,7 +63,7 @@ def test_same_subject_in_different_groups_is_fine():
 
 
 def test_comma_combined_group_counts_for_each_individual_group():
-    conflicts = _engine_conflicts([_act(1, "Foto", "15:00", group="GI, GP"), _act(2, "Foto", "17:00", group="GI")])
+    conflicts = _engine_conflicts([_act(1, "Foto", "15:00", group="GI, GP", teacher="Mateix"), _act(2, "Foto", "17:00", group="GI", teacher="Mateix")])
     assert len(_same_subject(conflicts)) >= 1
 
 
@@ -94,9 +94,9 @@ def test_non_class_activities_and_tutoria_are_exempt():
 
 
 def test_two_fixed_classes_are_exempt_but_fixed_plus_flexible_is_not():
-    both_fixed = _engine_conflicts([_act(1, "GPP", "8:00", fixed=True), _act(2, "GPP", "10:00", fixed=True)])
+    both_fixed = _engine_conflicts([_act(1, "GPP", "8:00", fixed=True, teacher="Mateix"), _act(2, "GPP", "10:00", fixed=True, teacher="Mateix")])
     assert _same_subject(both_fixed) == []
-    mixed = _engine_conflicts([_act(1, "GPP", "8:00", fixed=True), _act(2, "GPP", "10:00")])
+    mixed = _engine_conflicts([_act(1, "GPP", "8:00", fixed=True, teacher="Mateix"), _act(2, "GPP", "10:00", teacher="Mateix")])
     assert len(_same_subject(mixed)) == 1
 
 
@@ -114,7 +114,7 @@ def test_live_move_onto_a_day_with_the_same_subject_is_rejected():
         [
             {"id": 1, "teacher": "Eli", "subject": "GPP", "group": "2n COM", "room": "R1",
              "day": "Dilluns", "start": "8:00", "duration": 2},
-            {"id": 2, "teacher": "Jordi", "subject": "GPP", "group": "2n COM", "room": "R2",
+            {"id": 2, "teacher": "Eli", "subject": "GPP", "group": "2n COM", "room": "R2",
              "day": "Dimarts", "start": "8:00", "duration": 2},
         ]
     )
@@ -507,3 +507,44 @@ def test_accepting_a_proposal_is_allowed_when_only_relaxed_rules_are_broken():
     hard = soft + [Conflict(type="teacher_conflict", message="Professor ocupat", day="Dilluns", start="8:00", activities=[3])]
     refused = accept(hard)
     assert refused["ok"] is False and [c["type"] for c in refused["conflicts"]] == ["teacher_conflict"]
+def test_same_subject_same_day_allowed_with_different_teacher():
+    conflicts = _engine_conflicts([
+        _act(1, "Projecte Integrat", "15:00", group="GI", day="Dijous", teacher="Cristina", duration=2),
+        _act(2, "Projecte Integrat", "16:30", group="GI", day="Dijous", teacher="Sònia", duration=4),
+    ])
+    assert not [c for c in conflicts if c.type == "group_same_subject_day"]
+
+
+def test_same_subject_same_day_same_teacher_still_conflicts():
+    conflicts = _engine_conflicts([
+        _act(1, "Projecte Integrat", "15:00", group="GI", day="Dijous", teacher="Cristina", duration=2),
+        _act(2, "Projecte Integrat", "16:30", group="GI", day="Dijous", teacher="Cristina", duration=4),
+    ])
+    assert [c for c in conflicts if c.type == "group_same_subject_day"]
+
+
+def test_same_subject_same_day_different_teachers_no_conflict():
+    conflicts = _engine_conflicts([
+        _act(1, "Projecte Integrat", "15:00", group="GI", day="Dijous", teacher="Cristina", duration=1),
+        _act(2, "Projecte Integrat", "16:30", group="GI", day="Dijous", teacher="Sònia", duration=2),
+    ])
+    assert not [c for c in conflicts if c.type == "group_same_subject_day"]
+
+
+def test_same_subject_same_day_same_teacher_conflicts():
+    conflicts = _engine_conflicts([
+        _act(1, "GPP", "8:00", group="2n COM", day="Dijous", teacher="Mateix"),
+        _act(2, "GPP", "13:00", group="2n COM", day="Dijous", teacher="Mateix"),
+    ])
+    assert [c for c in conflicts if c.type == "group_same_subject_day"]
+
+
+def test_same_subject_same_day_same_teacher_with_group_break_no_conflict():
+    conflicts = _engine_conflicts(
+        [
+            _act(1, "GPP", "8:00", group="2n COM", day="Dijous", teacher="Mateix", duration=2),
+            _act(2, "GPP", "11:00", group="2n COM", day="Dijous", teacher="Mateix", duration=2),
+        ],
+        break_slots={"2n com": ["Dijous 10:00"]},
+    )
+    assert not [c for c in conflicts if c.type == "group_same_subject_day"]

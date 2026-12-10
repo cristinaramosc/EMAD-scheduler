@@ -11,7 +11,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from backend.models.teaching_block import TeachingBlock
 from .constraints.group_time_window import get_group_time_window
 from .constraints.group_max_days import get_group_max_days
-from .constraints.group_same_subject_day import is_split_allowed, split_allowed_keys
+from .constraints.group_same_subject_day import group_break_between, is_split_allowed, split_allowed_keys
 from .constraints.teacher_max_attendance_days import get_teacher_max_attendance_days
 from .constraints.teacher_max_days import get_teacher_max_days
 from .subject_utils import is_non_class_subject, is_non_lective_tutoria
@@ -1164,7 +1164,7 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 any_calendar_slot = True
                 day_name = self._day_name(day)
 
-                if self._group_same_subject_day_conflict_exists(teaching_block, day, all_activities, context):
+                if self._group_same_subject_day_conflict_exists(teaching_block, day, slot, all_activities, context):
                     subject_label = metadata.get("subject") or teaching_block.id
                     add(f"L'assignatura {subject_label} ja està programada per al grup {group_label} {day_name}.")
                 elif self._group_conflict_exists(teaching_block, slot, all_activities, context):
@@ -1350,6 +1350,7 @@ class GreedyPlacementStrategy(PlacementStrategy):
         self,
         teaching_block: TeachingBlock,
         day: int,
+        candidate_slot: Optional[TimeSlot],
         activities: Sequence[ScheduledActivity],
         context: Optional[GenerationContext] = None,
     ) -> bool:
@@ -1376,6 +1377,22 @@ class GreedyPlacementStrategy(PlacementStrategy):
                     continue
                 if self._same_day_split_allowed(
                     teaching_block, existing_subject, existing_group, activity.teacher_id, context
+                ):
+                    continue
+                candidate_teachers = set(str(name).strip().casefold() for name in (
+                    teaching_block.preferred_teacher_id or metadata.get("teacher") or ""
+                ).split(",") if str(name).strip())
+                existing_teachers = set(str(name).strip().casefold() for name in (
+                    activity.teacher_id or ""
+                ).split(",") if str(name).strip())
+                if candidate_teachers and existing_teachers and candidate_teachers.isdisjoint(existing_teachers):
+                    continue
+                if group_break_between(
+                    (context.configuration if context else None),
+                    candidate_parent,
+                    self._day_name(day),
+                    getattr(candidate_slot, "start", None),
+                    activity.start,
                 ):
                     continue
                 return True
