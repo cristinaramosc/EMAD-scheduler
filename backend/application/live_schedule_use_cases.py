@@ -464,7 +464,23 @@ class LiveScheduleUseCases:
         target = self._norm_name(group)
         for restriction in self._academic_data_repo.list_group_restrictions():
             if self._norm_name(restriction.get("group", "")) == target:
-                return dict(restriction)
+                restriction = dict(restriction)
+                seen = set()
+                slots = []
+                for slot in restriction.get("break_slots") or []:
+                    slot_text = str(slot).strip()
+                    slot_day = slot_text.rsplit(" ", 1)[0].strip().casefold()
+                    if not slot_text or not slot_day or slot_day in seen:
+                        continue
+                    seen.add(slot_day)
+                    slots.append(slot_text)
+                restriction["break_slots"] = slots
+                restriction["break_days"] = list(dict.fromkeys(
+                    str(day).strip()
+                    for day in (restriction.get("break_days") or [])
+                    if str(day).strip()
+                ))
+                return restriction
         return {"group": group}
 
     def _save_group_restriction(self, restriction: Dict[str, Any]) -> None:
@@ -501,8 +517,13 @@ class LiveScheduleUseCases:
             restriction_groups = {name.casefold() for name in (group_names(group) or [group])}
             kept_slots: List[str] = []
             stale_days: List[str] = []
+            seen_slots: set = set()
             for slot in break_slots:
                 slot_day, _, slot_start = str(slot).partition(" ")
+                slot_day_key = slot_day.strip().casefold()
+                if not slot_day_key or slot_day_key in seen_slots:
+                    continue
+                seen_slots.add(slot_day_key)
                 break_idx = hour_index.get(slot_start, None)
                 overlapped = break_idx is not None and any(
                     self._same_day(item.day, slot_day)
@@ -516,7 +537,8 @@ class LiveScheduleUseCases:
                 else:
                     kept_slots.append(slot)
 
-            if not stale_days:
+            normalized_changed = len(kept_slots) != len(break_slots)
+            if not stale_days and not normalized_changed:
                 continue
 
             updated = dict(restriction)

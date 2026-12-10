@@ -2709,11 +2709,15 @@ class SchedulerUseCases:
             group = str(restriction.get("group") or "").strip().casefold()
             if not group:
                 continue
+            seen_days: set = set()
             for slot in restriction.get("break_slots") or []:
                 day_label, _, hour_label = str(slot).strip().rpartition(" ")
                 day = day_index.get(day_label.strip().casefold())
                 hour = hour_index.get(hour_label.strip().casefold())
+                if day is not None and day in seen_days:
+                    continue
                 if day is not None and hour is not None:
+                    seen_days.add(day)
                     result.setdefault(group, set()).add((day, hour))
         return result
 

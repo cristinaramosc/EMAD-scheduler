@@ -263,6 +263,23 @@ def test_toggle_group_break_on_stale_break_opens_a_real_gap_instead_of_deactivat
     assert _break_overlaps_a_class(use_cases) is False
 
 
+def test_duplicate_break_slots_on_the_same_day_are_normalized_to_one():
+    use_cases = _build_use_cases()
+    use_cases._academic_data_repo.upsert_group_restriction({
+        "group": "1A",
+        "break_days": ["Monday", "Monday"],
+        "break_slots": ["Monday 9:30", "Monday 11:00"],
+    })
+
+    restriction = next(
+        item for item in use_cases._academic_data_repo.list_group_restrictions()
+        if item["group"] == "1A"
+    )
+
+    assert restriction["break_slots"] == ["Monday 9:30"]
+    assert restriction["break_days"] == ["Monday"]
+
+
 def test_auto_place_breaks_keeps_a_valid_break_untouched():
     use_cases = _build_use_cases()
     use_cases.load([_class(1, "8:00", 2), _class(2, "10:00", 2)])

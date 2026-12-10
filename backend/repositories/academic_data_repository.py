@@ -664,7 +664,21 @@ class AcademicDataRepository:
 
     def upsert_group_restriction(self, record: Record) -> None:
         key = _normalize_key(record["group"])
-        self._group_restrictions[key] = {"record": deepcopy(record), "active": True}
+        normalized = deepcopy(record)
+        seen_days = set()
+        normalized_slots = []
+        for slot in normalized.get("break_slots") or []:
+            text = str(slot).strip()
+            day = text.rsplit(" ", 1)[0].strip().casefold()
+            if not text or not day or day in seen_days:
+                continue
+            seen_days.add(day)
+            normalized_slots.append(text)
+        normalized["break_slots"] = normalized_slots
+        normalized["break_days"] = [
+            day for day in (dict.fromkeys(str(value).strip() for value in (normalized.get("break_days") or []) if str(value).strip()))
+        ]
+        self._group_restrictions[key] = {"record": normalized, "active": True}
 
     def delete_group_restriction(self, group: str) -> None:
         key = _normalize_key(group)
