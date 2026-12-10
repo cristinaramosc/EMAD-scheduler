@@ -1387,12 +1387,29 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 ).split(",") if str(name).strip())
                 if candidate_teachers and existing_teachers and candidate_teachers.isdisjoint(existing_teachers):
                     continue
+                hour_names = (
+                    context.configuration.get("hour_names")
+                    if context and context.configuration
+                    else ()
+                )
+                candidate_start = (
+                    hour_names[candidate_slot.period]
+                    if candidate_slot is not None and 0 <= candidate_slot.period < len(hour_names)
+                    else None
+                )
+                existing_start = (
+                    hour_names[activity.start_timeslot.period]
+                    if hasattr(activity, "start_timeslot")
+                    and activity.start_timeslot is not None
+                    and 0 <= activity.start_timeslot.period < len(hour_names)
+                    else None
+                )
                 if group_break_between(
                     (context.configuration if context else None),
                     candidate_parent,
                     self._day_name(day),
-                    getattr(candidate_slot, "start", None),
-                    activity.start,
+                    candidate_start,
+                    existing_start,
                 ):
                     continue
                 return True

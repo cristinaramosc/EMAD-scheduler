@@ -327,7 +327,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
     # Assignatures ja col·locades (fixes) per grup: el mateix dia no s'hi pot repetir.
     declared = declared_pair_keys(config)
     split_keys = split_allowed_keys(config)
-    placed_same_subject = defaultdict(list)  # (grup, assignatura) -> [(dia, subject, group, teacher, start)]
+    placed_same_subject = defaultdict(list)  # (grup, assignatura) -> [(dia, subject, group, teacher)]
     for act in context.existing_scheduled_activities:
         act_subject = (act.teaching_block.metadata or {}).get("subject")
         if (act.metadata or {}).get("synthetic") or not act_subject or is_non_class_subject(act_subject):
@@ -336,7 +336,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             continue
         for g in group_names(act.group_id):
             placed_same_subject[(g, normalize_group_name(act_subject))].append(
-                (act.day, act_subject, act.group_id, act.teacher_id, act.start)
+                (act.day, act_subject, act.group_id, act.teacher_id)
             )
 
     def same_subject_days(requirement, g_names) -> set:
@@ -345,7 +345,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             return set()
         days_taken = set()
         for g in g_names:
-            for day, other_subject, other_group, other_teacher, other_start in placed_same_subject.get(
+            for day, other_subject, other_group, other_teacher in placed_same_subject.get(
                 (g, normalize_group_name(subject)), ()
             ):
                 if is_valid_quarter_pair(requirement.group_id, subject, other_group, other_subject):
