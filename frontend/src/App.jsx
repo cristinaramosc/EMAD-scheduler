@@ -2118,7 +2118,9 @@ export default function App() {
     }
 
     if (selectedGroup) {
-      nextActivities = nextActivities.filter((activity) => activityBelongsToGroup(activity?.group, selectedGroup));
+      if (!teacherFilter && !roomFilter) {
+        nextActivities = nextActivities.filter((activity) => activityBelongsToGroup(activity?.group, selectedGroup));
+      }
       if (!teacherFilter && !roomFilter) {
         nextActivities = nextActivities.filter((activity) => !isNonLectiveTutoriaActivity(activity));
       }
@@ -4032,6 +4034,22 @@ export default function App() {
             {isGenerating ? "Generant..." : "Genera proposta"}
           </button>
 
+          {proposal?.id && (
+            <button
+              type="button"
+              onClick={acceptProposal}
+              disabled={
+                isAccepting
+                || isGenerating
+                || isSaving
+                || (generationStats?.unscheduled_activities_total ?? 0) > 0
+              }
+              title="Accepta la proposta i convertir-la en horari actiu"
+            >
+              {isAccepting ? "Acceptant..." : "Accepta proposta"}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={undoLastMove}
@@ -4130,6 +4148,17 @@ export default function App() {
                 title="Torna a carregar l'horari i les dades des del servidor"
               >
                 {isLoading ? "Carregant" : "🔄 Actualitza"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMoreMenuOpen(false);
+                  assignCenterAndCoordinationHours();
+                }}
+                disabled={isLoading || isSaving || isGenerating}
+                title="Assigna i mostra les hores de centre i coordinació als professors"
+              >
+                🏫 Hores de centre
               </button>
               <button
                 type="button"

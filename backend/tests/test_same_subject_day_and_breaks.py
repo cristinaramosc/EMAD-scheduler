@@ -595,3 +595,18 @@ def test_moving_a_quarter_activity_moves_and_validates_its_partner():
     activities = {item["id"]: item for item in use_cases.state()["activities"]}
     assert activities[1]["start"] == "10:30"
     assert activities[2]["start"] == "10:30"
+
+
+def test_center_hours_activity_can_be_moved():
+    use_cases = _build_live_use_cases()
+    use_cases.load([
+        {"id": 1, "teacher": "Ana", "subject": "Hores de centre", "group": "",
+         "room": "", "day": "Dilluns", "start": "10:00", "duration": 2},
+    ])
+
+    result = use_cases.move(1, "Dimarts", "11:00")
+
+    assert result["ok"] is True
+    activities = use_cases.state()["activities"]
+    assert activities[0]["day"] == "Dimarts"
+    assert activities[0]["start"] == "11:00"
