@@ -3138,6 +3138,12 @@ class SchedulerUseCases:
 
         for (group, day), group_activities in by_group_day.items():
             group_key = (group or "").strip().lower()
+            if breaks_out is not None and any(
+                str(item[0]).strip().casefold() == group_key
+                and str(item[1]).strip().casefold() == str(day).strip().casefold()
+                for item in breaks_out
+            ):
+                continue
             if day in break_days_by_group.get(group_key, set()):
                 continue
             if group_key not in self._AUTO_BREAK_GROUPS:
@@ -3165,6 +3171,12 @@ class SchedulerUseCases:
             # Només cal pati si hi ha més de 4 h de classe seguides.
             occupied = sorted({i for a in span_activities
                                for i in range(hour_index[a.start], hour_index[a.start] + max(a.duration or 1, 1))})
+            has_natural_half_hour_break = any(
+                right - left == 2
+                for left, right in zip(occupied, occupied[1:])
+            )
+            if has_natural_half_hour_break:
+                continue
             runs, run_start, previous = [], None, None
             for i in occupied:
                 if run_start is None:

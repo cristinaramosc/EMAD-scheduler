@@ -622,6 +622,48 @@ def test_pfi_tutoria_is_not_added_as_a_nonlective_group_note():
     assert not any("Tutoria: Judit" in text for text in note_texts)
 
 
+def test_pfi_friday_does_not_add_a_break_when_a_natural_gap_exists():
+    repo = AcademicDataRepository()
+    repo.create_group({"name": "PFI"})
+    uc = SchedulerUseCases.__new__(SchedulerUseCases)
+    uc._time_labels = {
+        "day_names": ["Dilluns", "Dimarts", "Dimecres", "Dijous", "Divendres"],
+        "hour_names": [f"{hour}:{minute:02d}" for hour in range(8, 15) for minute in (0, 30)],
+    }
+    uc._academic_data_repo = repo
+    activities = [
+        Activity(1, "A", "Taller", "PFI", "", "Divendres", "8:00", 2),
+        Activity(2, "B", "Mòdul", "PFI", "", "Divendres", "9:30", 6),
+    ]
+    breaks = []
+
+    uc._insert_default_group_breaks(activities, breaks)
+
+    assert breaks == []
+
+
+def test_1r_com_friday_can_open_a_break_by_moving_classes():
+    repo = AcademicDataRepository()
+    repo.create_group({"name": "1r COM"})
+    uc = SchedulerUseCases.__new__(SchedulerUseCases)
+    uc._time_labels = {
+        "day_names": ["Dilluns", "Dimarts", "Dimecres", "Dijous", "Divendres"],
+        "hour_names": [f"{hour}:{minute:02d}" for hour in range(8, 15) for minute in (0, 30)],
+    }
+    uc._academic_data_repo = repo
+    activities = [
+        Activity(1, "A", "Matemàtiques", "1r COM", "", "Divendres", "8:00", 2),
+        Activity(2, "B", "FOL", "1r COM", "", "Divendres", "9:00", 2),
+        Activity(3, "C", "Anglès", "1r COM", "", "Divendres", "10:00", 4),
+    ]
+    breaks = []
+
+    uc._insert_default_group_breaks(activities, breaks)
+
+    assert breaks
+    assert breaks[0][:2] == ("1r COM", "Divendres")
+
+
 def test_pfi_tutoria_counts_as_lective_when_placing_mandatory_pfi_break():
     repo = AcademicDataRepository()
     repo.create_group({"name": "PFI"})
