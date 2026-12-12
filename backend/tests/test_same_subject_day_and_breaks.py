@@ -47,18 +47,18 @@ def _same_subject(conflicts):
 
 
 def test_same_subject_twice_the_same_day_is_a_conflict():
-    conflicts = _engine_conflicts([_act(1, "GPP", "8:00", teacher="Mateix"), _act(2, "GPP", "13:00", teacher="Mateix")])
+    conflicts = _engine_conflicts([_act(1, "Mòdul", "8:00", teacher="Mateix"), _act(2, "Mòdul", "13:00", teacher="Mateix")])
     assert len(_same_subject(conflicts)) == 1
     assert "2n COM" in _same_subject(conflicts)[0].message
 
 
 def test_same_subject_on_different_days_is_fine():
-    conflicts = _engine_conflicts([_act(1, "GPP", "8:00"), _act(2, "GPP", "8:00", day="Dimarts")])
+    conflicts = _engine_conflicts([_act(1, "Mòdul", "8:00"), _act(2, "Mòdul", "8:00", day="Dimarts")])
     assert _same_subject(conflicts) == []
 
 
 def test_same_subject_in_different_groups_is_fine():
-    conflicts = _engine_conflicts([_act(1, "GPP", "8:00"), _act(2, "GPP", "8:00", group="1r COM")])
+    conflicts = _engine_conflicts([_act(1, "Mòdul", "8:00"), _act(2, "Mòdul", "8:00", group="1r COM")])
     assert _same_subject(conflicts) == []
 
 
@@ -94,9 +94,9 @@ def test_non_class_activities_and_tutoria_are_exempt():
 
 
 def test_two_fixed_classes_are_exempt_but_fixed_plus_flexible_is_not():
-    both_fixed = _engine_conflicts([_act(1, "GPP", "8:00", fixed=True, teacher="Mateix"), _act(2, "GPP", "10:00", fixed=True, teacher="Mateix")])
+    both_fixed = _engine_conflicts([_act(1, "Mòdul", "8:00", fixed=True, teacher="Mateix"), _act(2, "Mòdul", "10:00", fixed=True, teacher="Mateix")])
     assert _same_subject(both_fixed) == []
-    mixed = _engine_conflicts([_act(1, "GPP", "8:00", fixed=True, teacher="Mateix"), _act(2, "GPP", "10:00", teacher="Mateix")])
+    mixed = _engine_conflicts([_act(1, "Mòdul", "8:00", fixed=True, teacher="Mateix"), _act(2, "Mòdul", "10:00", teacher="Mateix")])
     assert len(_same_subject(mixed)) == 1
 
 
@@ -112,9 +112,9 @@ def test_live_move_onto_a_day_with_the_same_subject_is_rejected():
     use_cases = _build_live_use_cases()
     use_cases.load(
         [
-            {"id": 1, "teacher": "Eli", "subject": "GPP", "group": "2n COM", "room": "R1",
+            {"id": 1, "teacher": "Eli", "subject": "Mòdul", "group": "2n COM", "room": "R1",
              "day": "Dilluns", "start": "8:00", "duration": 2},
-            {"id": 2, "teacher": "Eli", "subject": "GPP", "group": "2n COM", "room": "R2",
+            {"id": 2, "teacher": "Eli", "subject": "Mòdul", "group": "2n COM", "room": "R2",
              "day": "Dimarts", "start": "8:00", "duration": 2},
         ]
     )
@@ -124,6 +124,22 @@ def test_live_move_onto_a_day_with_the_same_subject_is_rejected():
 
     accepted = use_cases.move(2, "Dimecres", "14:00")
     assert accepted["ok"] is True
+
+
+def test_live_move_can_repeat_gpp_on_the_same_day():
+    use_cases = _build_live_use_cases()
+    use_cases.load(
+        [
+            {"id": 1, "teacher": "Eli", "subject": "GPP", "group": "2n COM", "room": "R1",
+             "day": "Dilluns", "start": "8:00", "duration": 2},
+            {"id": 2, "teacher": "Eli", "subject": "GPP", "group": "2n COM", "room": "R2",
+             "day": "Dimarts", "start": "8:00", "duration": 2},
+        ]
+    )
+
+    result = use_cases.move(2, "Dilluns", "13:00")
+
+    assert result["ok"] is True
 
 
 # --- 2. Descansos --------------------------------------------------------------
@@ -225,7 +241,7 @@ def test_deactivating_a_break_still_compacts_the_classes():
 # --- 3. Solver -----------------------------------------------------------------
 
 
-def test_solver_never_places_the_same_subject_twice_on_a_day():
+def test_solver_allows_same_subject_same_day_for_different_teachers():
     import pytest
 
     from backend.models.teaching_requirement import TeachingRequirement
@@ -239,7 +255,7 @@ def test_solver_never_places_the_same_subject_twice_on_a_day():
         return TeachingRequirement(
             id=req_id,
             group_id="2n COM",
-            subject_id="GPP",
+            subject_id="Mòdul",
             teacher_id=teacher,
             weekly_hours=2.0,
             min_days=1,
@@ -258,10 +274,10 @@ def test_solver_never_places_the_same_subject_twice_on_a_day():
     placements = solve_requirements([requirement("a", "Eli"), requirement("b", "Jordi")], context, time_limit_s=5.0)
 
     assert placements is not None and len(placements) == 2
-    assert len({day for (_idx, _order, _dur, day, _start) in placements}) == 2
+    assert len({day for (_idx, _order, _dur, day, _start) in placements}) == 1
 
 
-def _solver_requirement(req_id, teacher, subject="GPP", group="2n COM"):
+def _solver_requirement(req_id, teacher, subject="Mòdul", group="2n COM"):
     from backend.models.teaching_requirement import TeachingRequirement
 
     return TeachingRequirement(
@@ -309,7 +325,7 @@ def test_solver_does_not_repeat_a_subject_already_placed_that_day():
     if not solver_available():
         pytest.skip("ortools no instal·lat")
 
-    placed = _placed_class("GPP", "2n COM", "Eli", day=0, first_period=0, duration=4)
+    placed = _placed_class("Mòdul", "2n COM", "Eli", day=0, first_period=0, duration=4)
 
     only_that_day = GenerationContext(
         school_calendar=SchoolCalendar(days=[0], periods_per_day=12),
@@ -317,15 +333,15 @@ def test_solver_does_not_repeat_a_subject_already_placed_that_day():
         configuration={},
     )
     # Cap dia sense repetir: es col·loca igualment i la infracció es notifica
-    forced = solve_requirements([_solver_requirement("b", "Jordi")], only_that_day, time_limit_s=10.0)
-    assert forced and forced.violations == [("same_subject", "2n COM", "GPP", 0)]
+    forced = solve_requirements([_solver_requirement("b", "Eli")], only_that_day, time_limit_s=10.0)
+    assert forced and forced.violations == [("same_subject", "2n COM", "Mòdul", 0)]
 
     with_second_day = GenerationContext(
         school_calendar=SchoolCalendar(days=[0, 1], periods_per_day=12),
         existing_scheduled_activities=(placed,),
         configuration={},
     )
-    placements = solve_requirements([_solver_requirement("b", "Jordi")], with_second_day, time_limit_s=5.0)
+    placements = solve_requirements([_solver_requirement("b", "Eli")], with_second_day, time_limit_s=5.0)
     assert placements is not None
     assert [day for (_i, _o, _d, day, _s) in placements] == [1]
 
@@ -339,13 +355,106 @@ def test_solver_allows_the_same_day_for_a_declared_consecutive_pair():
     if not solver_available():
         pytest.skip("ortools no instal·lat")
 
-    placed = _placed_class("GPP", "2n COM", "Eli", day=0, first_period=0, duration=4)
+    placed = _placed_class("Mòdul", "2n COM", "Eli", day=0, first_period=0, duration=4)
     context = GenerationContext(
         school_calendar=SchoolCalendar(days=[0], periods_per_day=12),
         existing_scheduled_activities=(placed,),
-        configuration={"consecutive_pairs": [{"a": ("GPP", "2n COM", "Eli"), "b": ("GPP", "2n COM", "Jordi")}]},
+        configuration={"consecutive_pairs": [{"a": ("Mòdul", "2n COM", "Eli"), "b": ("Mòdul", "2n COM", "Jordi")}]},
     )
     assert solve_requirements([_solver_requirement("b", "Jordi")], context, time_limit_s=5.0) is not None
+
+
+def test_solver_allows_gpp_to_repeat_on_the_same_day():
+    import pytest
+
+    from backend.scheduler_engine.models import GenerationContext, SchoolCalendar
+    from backend.scheduler_engine.solver_repair import solve_requirements, solver_available
+
+    if not solver_available():
+        pytest.skip("ortools no instal·lat")
+
+    context = GenerationContext(
+        school_calendar=SchoolCalendar(days=[0], periods_per_day=12),
+        existing_scheduled_activities=(),
+        configuration={},
+    )
+    placements = solve_requirements(
+        [
+            _solver_requirement("a", "Alfred", subject="GPP", group="2n APGI"),
+            _solver_requirement("b", "Alfred", subject="GPP", group="2n APGI"),
+        ],
+        context,
+        time_limit_s=5.0,
+    )
+
+    assert placements is not None and len(placements) == 2
+    assert not [violation for violation in placements.violations if violation[0] == "same_subject"]
+
+
+def test_solver_allows_audiovisual_twice_in_2n_apgi_when_a_break_is_between():
+    import pytest
+
+    from backend.scheduler_engine.models import GenerationContext, SchoolCalendar
+    from backend.scheduler_engine.solver_repair import solve_requirements, solver_available
+
+    if not solver_available():
+        pytest.skip("ortools no instal·lat")
+
+    placed = _placed_class("Llenguatge audiovisual", "2n APGI", "Alfred", day=0, first_period=0, duration=4)
+    rest = _placed_class("Descans", "2n APGI", "", day=0, first_period=4, duration=1)
+    context = GenerationContext(
+        school_calendar=SchoolCalendar(days=[0], periods_per_day=12),
+        existing_scheduled_activities=(placed, rest),
+        configuration={
+            "day_names": ["Dilluns"],
+            "hour_names": [f"{8 + index // 2}:{'00' if index % 2 == 0 else '30'}" for index in range(12)],
+            "break_slots": {"2n apgi": ["Dilluns 10:00"]},
+        },
+    )
+
+    placements = solve_requirements(
+        [_solver_requirement("b", "Alfred", subject="Llenguatge audiovisual", group="2n APGI")],
+        context,
+        time_limit_s=5.0,
+    )
+
+    assert placements is not None
+    assert not [violation for violation in placements.violations if violation[0] == "same_subject"]
+
+
+def test_solver_places_audiovisual_assignments_on_both_sides_of_a_group_break():
+    import pytest
+
+    from backend.scheduler_engine.models import GenerationContext, SchoolCalendar
+    from backend.scheduler_engine.solver_repair import solve_requirements, solver_available
+
+    if not solver_available():
+        pytest.skip("ortools no instal·lat")
+
+    rest = _placed_class("Descans", "2n APGI", "", day=0, first_period=4, duration=1)
+    context = GenerationContext(
+        school_calendar=SchoolCalendar(days=[0], periods_per_day=12),
+        existing_scheduled_activities=(rest,),
+        configuration={
+            "day_names": ["Dilluns"],
+            "hour_names": [f"{8 + index // 2}:{'00' if index % 2 == 0 else '30'}" for index in range(12)],
+            "break_slots": {"2n apgi": ["Dilluns 10:00"]},
+        },
+    )
+
+    placements = solve_requirements(
+        [
+            _solver_requirement("a", "Alfred", subject="Llenguatge audiovisual", group="2n APGI"),
+            _solver_requirement("b", "Alfred", subject="Llenguatge audiovisual", group="2n APGI"),
+        ],
+        context,
+        time_limit_s=5.0,
+    )
+
+    assert placements is not None and len(placements) == 2
+    assert not [violation for violation in placements.violations if violation[0] == "same_subject"]
+    starts = sorted(start for _idx, _order, _duration, _day, start in placements)
+    assert starts[0] < 4 < starts[1]
 
 
 # --- 4. Pati automàtic i prioritat d'aules ---------------------------------------
@@ -531,23 +640,62 @@ def test_same_subject_same_day_different_teachers_no_conflict():
     assert not [c for c in conflicts if c.type == "group_same_subject_day"]
 
 
-def test_same_subject_same_day_same_teacher_conflicts():
+def test_gpp_can_repeat_on_the_same_day_with_the_same_teacher():
     conflicts = _engine_conflicts([
         _act(1, "GPP", "8:00", group="2n COM", day="Dijous", teacher="Mateix"),
         _act(2, "GPP", "13:00", group="2n COM", day="Dijous", teacher="Mateix"),
     ])
-    assert [c for c in conflicts if c.type == "group_same_subject_day"]
+    assert not [c for c in conflicts if c.type == "group_same_subject_day"]
+
+
+def test_placement_strategy_allows_gpp_to_repeat_on_the_same_day():
+    from backend.models.teaching_block import TeachingBlock
+    from backend.scheduler_engine.models import TimeSlot
+    from backend.scheduler_engine.placement_strategy import GreedyPlacementStrategy
+
+    candidate = TeachingBlock(
+        id="gpp-second",
+        duration=1,
+        order=1,
+        duration_blocks=2,
+        preferred_teacher_id="Mateix",
+        metadata={"subject": "GPP", "group_id": "2n COM"},
+    )
+    existing = _placed_class("GPP", "2n COM", "Mateix", day=0, first_period=0, duration=2)
+
+    assert not GreedyPlacementStrategy()._group_same_subject_day_conflict_exists(
+        candidate, 0, TimeSlot(day=0, period=4), [existing]
+    )
 
 
 def test_same_subject_same_day_same_teacher_with_group_break_no_conflict():
     conflicts = _engine_conflicts(
         [
-            _act(1, "GPP", "8:00", group="2n COM", day="Dijous", teacher="Mateix", duration=2),
-            _act(2, "GPP", "11:00", group="2n COM", day="Dijous", teacher="Mateix", duration=2),
+            _act(1, "Mòdul", "8:00", group="2n COM", day="Dijous", teacher="Mateix", duration=2),
+            _act(2, "Mòdul", "11:00", group="2n COM", day="Dijous", teacher="Mateix", duration=2),
         ],
         break_slots={"2n com": ["Dijous 10:00"]},
     )
     assert not [c for c in conflicts if c.type == "group_same_subject_day"]
+
+
+def test_audiovisual_in_2n_apgi_can_repeat_with_a_group_break_between():
+    conflicts = _engine_conflicts(
+        [
+            _act(1, "Llenguatge audiovisual", "8:00", group="2n APGI", day="Dijous", teacher="Mateix", duration=2),
+            _act(2, "Llenguatge audiovisual", "11:00", group="2n APGI", day="Dijous", teacher="Mateix", duration=2),
+        ],
+        break_slots={"2n apgi": ["Dijous 10:00"]},
+    )
+    assert not [c for c in conflicts if c.type == "group_same_subject_day"]
+
+
+def test_audiovisual_in_2n_apgi_still_conflicts_without_a_group_break():
+    conflicts = _engine_conflicts([
+        _act(1, "Llenguatge audiovisual", "8:00", group="2n APGI", day="Dijous", teacher="Mateix"),
+        _act(2, "Llenguatge audiovisual", "13:00", group="2n APGI", day="Dijous", teacher="Mateix"),
+    ])
+    assert [c for c in conflicts if c.type == "group_same_subject_day"]
 
 
 def test_support_activity_is_contained_and_does_not_conflict():

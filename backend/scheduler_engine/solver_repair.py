@@ -12,8 +12,9 @@ Regles modelades (les mateixes que el col·locador i el validador):
   - un professor / grup no pot fer dues coses alhora (excepte parelles 1Q/2Q)
   - una aula no pot acollir dues activitats alhora
   - distribucions de sessions permeses per assignatura, en dies diferents
-  - una assignatura no es repeteix el mateix dia al mateix grup (excepte 1Q/2Q,
-    parelles "Consecutiva amb" i grups desdoblats amb professor diferent)
+  - una assignatura no es repeteix el mateix dia al mateix grup (excepte GPP,
+    1Q/2Q, descansos al mig, parelles "Consecutiva amb" i grups desdoblats
+    amb professor diferent)
   - màxim de dies per professor i per grup
   - forats de grup (màx. 1 franja buida al dia; només 1r COM dimecres pot tenir un forat més llarg, pel dinar)
   - assignatures compartides GI+GP a l'inici o al final del dia
@@ -48,9 +49,11 @@ from .models import GenerationContext
 from .placement_strategy import GreedyPlacementStrategy
 from .constraints.group_same_subject_day import (
     declared_pair_keys,
+    group_break_between,
     is_declared_pair,
     is_support_pair,
     is_split_allowed,
+    is_unconditionally_repeatable_subject,
     split_allowed_keys,
 )
 from .quarter_utils import (
@@ -329,7 +332,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
     declared = declared_pair_keys(config)
     split_keys = split_allowed_keys(config)
     support_pairs = config.get("support_pairs") or ()
-    placed_same_subject = defaultdict(list)  # (grup, assignatura) -> [(dia, subject, group, teacher)]
+    placed_same_subject = defaultdict(list)  # (grup, assignatura) -> activitat existent i franja
     for act in context.existing_scheduled_activities:
         act_subject = (act.teaching_block.metadata or {}).get("subject")
         if (act.metadata or {}).get("synthetic") or not act_subject or is_non_class_subject(act_subject):
@@ -338,16 +341,21 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
             continue
         for g in group_names(act.group_id):
             placed_same_subject[(g, normalize_group_name(act_subject))].append(
-                (act.day, act_subject, act.group_id, act.teacher_id)
+                (act.day, act_subject, act.group_id, act.teacher_id, act.start_timeslot.period)
             )
 
-    def same_subject_days(requirement, g_names) -> set:
+    def same_subject_activities(requirement, g_names) -> list:
         subject = requirement.subject_id
-        if not subject or is_non_class_subject(subject) or is_non_lective_tutoria(subject, requirement.group_id):
-            return set()
-        days_taken = set()
+        if (
+            not subject
+            or is_non_class_subject(subject)
+            or is_non_lective_tutoria(subject, requirement.group_id)
+            or is_unconditionally_repeatable_subject(subject)
+        ):
+            return []
+        activities = []
         for g in g_names:
-            for day, other_subject, other_group, other_teacher in placed_same_subject.get(
+            for day, other_subject, other_group, other_teacher, other_start in placed_same_subject.get(
                 (g, normalize_group_name(subject)), ()
             ):
                 if is_valid_quarter_pair(requirement.group_id, subject, other_group, other_subject):
@@ -386,8 +394,19 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                 }
                 if requirement_teachers and existing_teachers and requirement_teachers.isdisjoint(existing_teachers):
                     continue
-                days_taken.add(day)
-        return days_taken
+                activities.append((g, day, other_subject, other_group, other_teacher, other_start))
+        return activities
+
+    def has_group_break_between(group, day, first_period, second_period) -> bool:
+        if day >= len(day_names) or first_period >= len(hour_names) or second_period >= len(hour_names):
+            return False
+        return group_break_between(
+            config,
+            group,
+            day_names[day],
+            hour_names[first_period],
+            hour_names[second_period],
+        )
 
     rooms_enabled = bool(config.get("room_constraints_enabled", True))
     room_blocked = set()
@@ -453,8 +472,8 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
         if rooms_enabled and getattr(requirement, "preferred_rooms", None):
             room = str(requirement.preferred_rooms[0] or "").strip().casefold()
         infos.append({"dists": dists, "teachers": t_names, "groups": g_names, "klass": klass})
-        subject_days_taken = same_subject_days(requirement, g_names)
-        taken_by_idx[idx] = subject_days_taken
+        subject_activities = same_subject_activities(requirement, g_names)
+        taken_by_idx[idx] = subject_activities
         if not dists:
             return None, 0, False
         lits = []
@@ -492,8 +511,11 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                             continue
                         v = m.NewBoolVar(f"x_{idx}_{k}_{j}_{d}_{s}")
                         options.append(v)
-                        if d in subject_days_taken:
-                            soft_terms.append(v)  # repetir l'assignatura aquest dia: només si no hi ha alternativa
+                        if any(
+                            fixed_day == d and not has_group_break_between(g, d, s, fixed_start)
+                            for g, fixed_day, _subject, _group, _teacher, fixed_start in subject_activities
+                        ):
+                            soft_terms.append(v)  # repetir sense descans entremig: només si no hi ha alternativa
                         xs.append((idx, k, j, d, s, dur, v))
                         by_req_day[(idx, d)].append(v)
                         for p in slots:
@@ -530,9 +552,12 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
         if len(vs) > 1:
             m.Add(sum(vs) <= 1)
 
-    # Una assignatura no es repeteix el mateix dia al mateix grup: dos requeriments
-    # amb el mateix nom i grup no poden caure el mateix dia (llevat de les
-    # excepcions: 1Q/2Q, "Consecutiva amb" i grups desdoblats amb professor diferent).
+    # Una assignatura no es repeteix el mateix dia al mateix grup, excepte GPP,
+    # 1Q/2Q, descansos al mig, "Consecutiva amb" i grups desdoblats amb
+    # professor diferent.
+    placement_options_by_req_day = defaultdict(list)
+    for idx, k, order, d, start, _duration, variable in xs:
+        placement_options_by_req_day[(idx, d)].append((start, variable, k, order))
     requirements_by_subject = defaultdict(list)
     for idx, requirement in enumerate(requirements):
         subject = requirement.subject_id
@@ -560,16 +585,27 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                     (str(second.subject_id).strip().casefold(), str(second.group_id or "").strip().casefold(), str(second.teacher_id or "").strip().casefold()),
                 ):
                     continue
+                if is_unconditionally_repeatable_subject(first.subject_id):
+                    continue
                 teachers_i, teachers_j = set(infos[i]["teachers"]), set(infos[j]["teachers"])
                 if teachers_i and teachers_j and teachers_i.isdisjoint(teachers_j):
                     continue
-                same_subject_pairs.append((i, j))
+                same_subject_pairs.append((i, j, g))
                 for d in range(days):
-                    vs_i, vs_j = by_req_day.get((i, d)), by_req_day.get((j, d))
-                    if vs_i and vs_j:
-                        repeated = m.NewBoolVar(f"repeat_{i}_{j}_{d}")
-                        m.Add(sum(vs_i) + sum(vs_j) <= 1 + repeated)
-                        soft_terms.append(repeated)
+                    options_i = placement_options_by_req_day.get((i, d), ())
+                    options_j = placement_options_by_req_day.get((j, d), ())
+                    group_label = normalize_group_name(g).replace(" ", "_")
+                    for start_i, variable_i, distribution_i, order_i in options_i:
+                        for start_j, variable_j, distribution_j, order_j in options_j:
+                            if has_group_break_between(g, d, start_i, start_j):
+                                continue
+                            repeated = m.NewBoolVar(
+                                f"repeat_{i}_{j}_{d}_{start_i}_{start_j}_"
+                                f"{distribution_i}_{order_i}_{distribution_j}_{order_j}_{group_label}"
+                            )
+                            m.AddBoolAnd([variable_i, variable_j]).OnlyEnforceIf(repeated)
+                            m.AddBoolOr([variable_i.Not(), variable_j.Not(), repeated])
+                            soft_terms.append(repeated)
 
     for terms in cover.values():
         n, q1, q2 = terms["n"], terms["1q"], terms["2q"]
@@ -757,8 +793,11 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
     def find_violations(placed):
         """Regles relaxades incomplertes a la solució trobada."""
         days_by_req = defaultdict(set)
+        placements_by_req_day = defaultdict(list)
         for (i, _order, _dur, d, _s) in placed:
             days_by_req[i].add(d)
+        for i, _order, _dur, d, s in placed:
+            placements_by_req_day[(i, d)].append(s)
         found = []
 
         def note(item):
@@ -766,11 +805,20 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                 found.append(item)
 
         for i in sorted(days_by_req):
-            for d in sorted(days_by_req[i] & taken_by_idx.get(i, set())):
-                note(("same_subject", requirements[i].group_id, requirements[i].subject_id, d))
-        for i, j in same_subject_pairs:
+            for g, d, _subject, _group, _teacher, fixed_start in taken_by_idx.get(i, ()):
+                if d in days_by_req[i] and any(
+                    not has_group_break_between(g, d, start, fixed_start)
+                    for start in placements_by_req_day[(i, d)]
+                ):
+                    note(("same_subject", requirements[i].group_id, requirements[i].subject_id, d))
+        for i, j, g in same_subject_pairs:
             for d in sorted(days_by_req.get(i, set()) & days_by_req.get(j, set())):
-                note(("same_subject", requirements[i].group_id, requirements[i].subject_id, d))
+                if any(
+                    not has_group_break_between(g, d, start_i, start_j)
+                    for start_i in placements_by_req_day[(i, d)]
+                    for start_j in placements_by_req_day[(j, d)]
+                ):
+                    note(("same_subject", requirements[i].group_id, requirements[i].subject_id, d))
         for name, limit in teacher_max.items():
             used_days = set(fixed_days.get(name, set()))
             for i, ds in days_by_req.items():

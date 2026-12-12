@@ -11,7 +11,13 @@ except ModuleNotFoundError:  # pragma: no cover
     from backend.models.teaching_block import TeachingBlock
 from .constraints.group_time_window import get_group_time_window
 from .constraints.group_max_days import get_group_max_days
-from .constraints.group_same_subject_day import group_break_between, is_support_pair, is_split_allowed, split_allowed_keys
+from .constraints.group_same_subject_day import (
+    group_break_between,
+    is_support_pair,
+    is_split_allowed,
+    is_unconditionally_repeatable_subject,
+    split_allowed_keys,
+)
 from .constraints.teacher_max_attendance_days import get_teacher_max_attendance_days
 from .constraints.teacher_max_days import get_teacher_max_days
 from .subject_utils import is_non_class_subject, is_non_lective_tutoria
@@ -1398,6 +1404,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
             existing_group = activity.group_id or existing_metadata.get("group_id") or existing_metadata.get("group")
             existing_parent, _ = _parent_and_quarter(existing_group, existing_subject)
             if self._groups_overlap(candidate_parent, existing_parent):
+                if is_unconditionally_repeatable_subject(metadata.get("subject")):
+                    continue
                 if self._declared_consecutive_pair(
                     teaching_block, existing_subject, existing_group, activity.teacher_id, context
                 ):

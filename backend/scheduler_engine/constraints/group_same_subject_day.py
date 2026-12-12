@@ -8,7 +8,9 @@ proposta...) podia deixar la mateixa assignatura dues vegades el mateix dia
 (per exemple a 2n COM) sense cap avís.
 
 Excepcions (les mateixes que ja té el col·locador):
+- GPP, que es pot repetir el mateix dia en qualsevol cas;
 - parelles 1Q/2Q vàlides;
+- descansos de grup entre dues sessions;
 - parelles declarades a la columna "Consecutiva amb";
 - grups desdoblats amb professor diferent;
 - dues classes amb "Horari fix" (decisió explícita de l'usuari);
@@ -48,6 +50,11 @@ def _key(subject: Any, group: Any, teacher: Any) -> Tuple[str, str, str]:
         str(group or "").strip().casefold(),
         str(teacher or "").strip().casefold(),
     )
+
+
+def is_unconditionally_repeatable_subject(subject: Any) -> bool:
+    """GPP es pot repetir el mateix dia independentment de la resta de condicions."""
+    return normalize_group_name(str(subject or "")) == "gpp"
 
 
 def declared_pair_keys(configuration: Optional[Dict[str, Any]]) -> Set[frozenset]:
@@ -162,7 +169,7 @@ def individual_groups(group: Optional[str], subject: Optional[str]) -> Tuple[str
 
 
 class GroupSameSubjectDayConstraint(Constraint):
-    """Cap grup pot tenir la mateixa assignatura més d'una vegada el mateix dia."""
+    """Cap grup pot repetir una assignatura el mateix dia, excepte les permeses."""
 
     def validate(self, schedule) -> List[Conflict]:
         configuration = getattr(schedule, "configuration", None) or {}
@@ -223,6 +230,8 @@ class GroupSameSubjectDayConstraint(Constraint):
         configuration=None,
         support_pairs=(),
     ) -> bool:
+        if is_unconditionally_repeatable_subject(first.subject):
+            return True
         if is_valid_quarter_pair(first.group, first.subject, other.group, other.subject):
             return True
         if is_declared_pair(
