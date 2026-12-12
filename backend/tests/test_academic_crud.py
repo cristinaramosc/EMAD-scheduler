@@ -178,6 +178,28 @@ def test_subject_list_includes_names_from_existing_assignments():
     assert any(item["name"] == "Assignatura existent" for item in response.json())
 
 
+def test_renaming_subject_from_assignment_list_creates_catalog_entry_and_updates_assignment():
+    reset_dependencies()
+    repo = get_academic_data_repo()
+    repo.apply_snapshot({"teachers": [{"name": "T1"}], "groups": [{"name": "Comú"}]})
+    assignment_id = repo.create_canonical_assignment({
+        "teacher": "T1",
+        "subject": "Màrqueting",
+        "group": "Comú",
+        "weekly_hours": 2.0,
+    })
+
+    response = TestClient(app).patch(
+        "/academic-data/subjects/M%C3%A0rqueting",
+        json={"name": "Màrqueting 2Q"},
+    )
+
+    assert response.status_code == 200
+    assert any(subject["name"] == "Màrqueting 2Q" for subject in repo.list_subjects())
+    assignment = next(item for item in repo.active_canonical_assignments() if item["id"] == assignment_id)
+    assert assignment["subject"] == "Màrqueting 2Q"
+
+
 def test_create_assignment_registers_missing_subject_catalog_entry():
     reset_dependencies()
     repo = get_academic_data_repo()

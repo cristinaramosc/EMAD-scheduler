@@ -547,14 +547,30 @@ class AcademicDataRepository:
         old_key = _normalize_key(old_name)
         existing = self._subjects.get(old_key)
         if existing is None or not existing.get("active", False):
-            raise KeyError("subject_not_found")
+            assignment = next(
+                (
+                    entry.get("record", {})
+                    for entry in self._canonical_assignments.values()
+                    if entry.get("active", False)
+                    and _normalize_key(entry.get("record", {}).get("subject", "")) == old_key
+                ),
+                None,
+            )
+            if assignment is None:
+                raise KeyError("subject_not_found")
+            previous_record = {
+                "allowed_session_lengths": assignment.get("allowed_session_lengths", []),
+            }
+        else:
+            previous_record = existing["record"]
         new_key = _normalize_key(record["name"])
         if new_key != old_key and self._subjects.get(new_key) and self._subjects[new_key].get("active", False):
             raise KeyError("subject_already_exists")
-        self._subjects.pop(old_key)
+        if existing:
+            self._subjects.pop(old_key)
         self._subjects[new_key] = {"record": deepcopy(record), "active": True}
         self._rename_subject_references(old_name, record["name"])
-        if record.get("allowed_session_lengths") != existing["record"].get("allowed_session_lengths"):
+        if record.get("allowed_session_lengths") != previous_record.get("allowed_session_lengths"):
             self._refresh_sessions_for_subject(record["name"])
 
     def delete_subject(self, name: str) -> None:
@@ -568,7 +584,7 @@ class AcademicDataRepository:
     def _rename_subject_references(self, old_name: str, new_name: str) -> None:
         for entry in self._canonical_assignments.values():
             record = entry.get("record")
-            if record.get("subject") == old_name:
+            if _normalize_key(record.get("subject", "")) == _normalize_key(old_name):
                 record["subject"] = new_name
                 self._rebuild_sessions_for_canonical(record["id"])
 
