@@ -63,6 +63,7 @@ class GreedyPlacementStrategy(PlacementStrategy):
     """A deterministic first-valid-slot placement strategy."""
 
     _DAY_NAMES_CA = ["dilluns", "dimarts", "dimecres", "dijous", "divendres", "dissabte", "diumenge"]
+    _TEACHER_DAY_OPENING_PENALTY = 2
 
     def place(
         self,
@@ -241,6 +242,61 @@ class GreedyPlacementStrategy(PlacementStrategy):
         indexes = {position for position, name in enumerate(day_names) if name in wanted}
         return 0 if not indexes or day in indexes else 1
 
+    def _teacher_day_metrics(
+        self,
+        teaching_block: TeachingBlock,
+        day: int,
+        slot: TimeSlot,
+        all_activities: Sequence[ScheduledActivity],
+        context: GenerationContext,
+    ) -> tuple[int, int]:
+        """Retorna el cost d'ampliar la jornada i de partir-la matí/tarda."""
+        teachers = {name.casefold() for name in teacher_names(teaching_block.preferred_teacher_id)}
+        if not teachers:
+            return 0, 0
+
+        start = slot.period
+        end = start + (teaching_block.duration_blocks or 1)
+        intervals = []
+        has_same_half = False
+        has_other_half = False
+        hour_names = [str(name or "").strip() for name in (context.configuration.get("hour_names") or [])]
+        boundary = (
+            hour_names.index(self._AFTERNOON_STARTS_AT)
+            if self._AFTERNOON_STARTS_AT in hour_names else None
+        )
+        candidate_is_afternoon = boundary is not None and slot.period >= boundary
+
+        for activity in all_activities:
+            if activity.day != day or self._is_synthetic_activity(activity):
+                continue
+            activity_teachers = {name.casefold() for name in teacher_names(activity.teacher_id)}
+            if teachers.isdisjoint(activity_teachers):
+                continue
+            activity_start = activity.start_timeslot.period
+            activity_end = activity_start + activity.duration
+            intervals.append((activity_start, activity_end))
+            if boundary is not None:
+                if (activity_start >= boundary) != candidate_is_afternoon:
+                    has_other_half = True
+                else:
+                    has_same_half = True
+
+        if not intervals:
+            span_cost = end - start + self._TEACHER_DAY_OPENING_PENALTY
+        else:
+            first = min(interval[0] for interval in intervals)
+            last = max(interval[1] for interval in intervals)
+            span_cost = max(last, end) - min(first, start) - (last - first)
+
+        if boundary is None:
+            split_penalty = 0
+        elif has_other_half:
+            split_penalty = 2
+        else:
+            split_penalty = 0 if has_same_half else 1
+        return span_cost, split_penalty
+
     def _slot_preference_key(
         self,
         teaching_block: TeachingBlock,
@@ -249,6 +305,9 @@ class GreedyPlacementStrategy(PlacementStrategy):
         all_activities: Sequence[ScheduledActivity],
         context: GenerationContext,
     ) -> tuple:
+        teacher_span_cost, teacher_split = self._teacher_day_metrics(
+            teaching_block, day, slot, all_activities, context
+        )
         group_id = None
         if teaching_block.metadata:
             group_id = teaching_block.metadata.get("group_id") or teaching_block.metadata.get("group")
@@ -272,12 +331,13 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 delta = 0
 
             return (
+                teacher_span_cost,
                 0 if preferred_day == 0 or is_day_edge else 1,
                 preferred_day,
                 0 if is_day_edge else 1,
                 1 if gap_slots > 1 else 0,
                 gap_slots,
-                self._teacher_split_day_penalty(teaching_block, day, slot, all_activities, context),
+                teacher_split,
                 afternoon_rank,
                 delta,
                 day,
@@ -286,7 +346,6 @@ class GreedyPlacementStrategy(PlacementStrategy):
 
         # Preferència (no restricció dura): que un professor no tingui, el
         # mateix dia, classes de matí i de tarda (dia partit).
-        teacher_split = self._teacher_split_day_penalty(teaching_block, day, slot, all_activities, context)
 
         morning_latest = self._morning_group_latest_start_period(group_id, context)
         if morning_latest is not None:
@@ -294,7 +353,11 @@ class GreedyPlacementStrategy(PlacementStrategy):
             morning_delta = abs(slot.period - morning_latest)
             gap_slots, _ = self._daily_gap_counts(group_id, day, slot, teaching_block.duration_blocks or 1, all_activities)
             preferred_day = self._preferred_day_penalty(teaching_block, day, context)
-            return (morning_rank, 1 if gap_slots > 1 else 0, preferred_day, gap_slots, morning_delta, teacher_split, day, slot.period)
+            return (
+                teacher_span_cost,
+                morning_rank, 1 if gap_slots > 1 else 0, preferred_day, gap_slots,
+                morning_delta, teacher_split, day, slot.period,
+            )
 
         preferred_start = self._preferred_group_start_period(group_id, context)
         if preferred_start is not None:
@@ -306,7 +369,11 @@ class GreedyPlacementStrategy(PlacementStrategy):
 
         gap_slots, _ = self._daily_gap_counts(group_id, day, slot, teaching_block.duration_blocks or 1, all_activities)
         preferred_day = self._preferred_day_penalty(teaching_block, day, context)
-        return (afternoon_rank, 1 if gap_slots > 1 else 0, preferred_day, gap_slots, delta, teacher_split, day, slot.period)
+        return (
+            teacher_span_cost,
+            afternoon_rank, 1 if gap_slots > 1 else 0, preferred_day, gap_slots,
+            delta, teacher_split, day, slot.period,
+        )
 
     @staticmethod
     def _is_shared_gp_gi_group(group_id: Optional[str]) -> bool:
@@ -471,32 +538,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
         all_activities: Sequence[ScheduledActivity],
         context: GenerationContext,
     ) -> int:
-        """1 si col·locar el bloc aquest dia deixaria el professor amb classes
-        de matí i de tarda el mateix dia (un forat gran al mig); 0 si no.
-        Sense noms d'hora al context no fa res."""
-        hour_names = [str(name or "").strip() for name in (context.configuration.get("hour_names") or [])]
-        if self._AFTERNOON_STARTS_AT not in hour_names:
-            return 0
-        boundary = hour_names.index(self._AFTERNOON_STARTS_AT)
-
-        teachers = {name.casefold() for name in teacher_names(teaching_block.preferred_teacher_id)}
-        if not teachers:
-            return 0
-
-        candidate_is_afternoon = slot.period >= boundary
-        same_half = False
-        for activity in all_activities:
-            if activity.day != day:
-                continue
-            if self._is_synthetic_activity(activity):
-                continue
-            activity_teachers = {name.casefold() for name in teacher_names(activity.teacher_id)}
-            if teachers.isdisjoint(activity_teachers):
-                continue
-            if (activity.start_timeslot.period >= boundary) != candidate_is_afternoon:
-                return 2
-            same_half = True
-        return 0 if same_half else 1
+        """Retorna la penalització per partir la jornada entre matí i tarda."""
+        return self._teacher_day_metrics(teaching_block, day, slot, all_activities, context)[1]
 
     def _group_daily_gap_limit_conflict_exists(
         self,
