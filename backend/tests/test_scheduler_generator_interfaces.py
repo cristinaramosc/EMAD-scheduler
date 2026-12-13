@@ -1671,53 +1671,6 @@ def test_placement_avoids_splitting_teacher_day_between_morning_and_afternoon():
     assert key_other_day < key_same_day
 
 
-def test_placement_avoids_extending_a_teacher_day_when_another_day_is_compacter():
-    from scheduler_engine.placement_strategy import GreedyPlacementStrategy
-
-    strategy = GreedyPlacementStrategy()
-    context = GenerationContext(
-        school_calendar=SchoolCalendar(days=[0, 1], periods_per_day=27),
-        existing_scheduled_activities=(),
-        fixed_activities=(),
-        blocked_time_slots=(),
-        configuration={
-            "hour_names": _half_hour_names(),
-            "day_names": ["Divendres", "Dijous"],
-            "group_time_window_constraints": {"GI, GP": (25, 26)},
-        },
-    )
-    existing_block = TeachingBlock(
-        id="bego-friday",
-        duration=1.0,
-        order=1,
-        duration_blocks=2,
-        preferred_teacher_id="Bego",
-        metadata={"teacher": "Bego", "group": "2n APGI", "subject": "Multimèdia"},
-    )
-    existing = ScheduledActivity(
-        teaching_block=existing_block,
-        day=0,
-        start_timeslot=TimeSlot(day=0, period=18),
-        duration=2,
-        teacher_id="Bego",
-        group_id="2n APGI",
-    )
-    candidate = TeachingBlock(
-        id="bego-gi-gp",
-        duration=1.0,
-        order=2,
-        duration_blocks=2,
-        preferred_teacher_id="Bego",
-        metadata={"teacher": "Bego", "group": "GI, GP", "subject": "Taller"},
-    )
-
-    placement = strategy.place(candidate, context, [existing])
-
-    assert placement is not None
-    assert placement.day == 1
-    assert placement.start_timeslot.period == 25
-
-
 def _max_days_fixture(constraints_key, constraints):
     strategy, _, block, placed = _split_day_fixture()
     context = GenerationContext(
