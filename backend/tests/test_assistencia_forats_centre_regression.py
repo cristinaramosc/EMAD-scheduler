@@ -99,6 +99,67 @@ def test_centre_hours_fill_morning_afternoon_gap_and_leave_lunch():
     assert len(free_midday) >= 2
 
 
+def test_centre_hours_fill_gaps_across_all_days_before_extending_any_day():
+    repo = AcademicDataRepository()
+    repo.create_teacher({"name": "Ursula", "active": True, "center_hours": 2})
+    use_cases = _use_cases(repo)
+    use_cases.load([
+        _class(1, "Ursula", "1r COM", day="Dilluns", start="8:00", duration=2),
+        _class(2, "Ursula", "1r COM", day="Dilluns", start="11:00", duration=2),
+        _class(3, "Ursula", "1r COM", day="Dimarts", start="8:00", duration=2),
+        _class(4, "Ursula", "1r COM", day="Dimarts", start="10:00", duration=2),
+    ])
+    hour_names, hour_index = use_cases._half_hour_grid()
+
+    pending, added, _ = use_cases._place_extra_hours_for_teacher(
+        teacher="Ursula", subject="Hores de centre", blocks_needed=4,
+        hour_names=hour_names, hour_index=hour_index,
+    )
+
+    assert pending == 0
+    assert {(item["day"], item["start"], item["duration"]) for item in added} == {
+        ("Dilluns", "9:00", 2),
+        ("Dimarts", "9:00", 2),
+    }
+
+
+def test_centre_and_coordination_hours_fill_gaps_and_balance_the_remaining_hours():
+    repo = AcademicDataRepository()
+    repo.create_teacher({
+        "name": "Ursula", "active": True, "center_hours": 2, "coordination_hours": 2,
+    })
+    repo.upsert_teacher_restriction({
+        "teacher": "Ursula", "weekly_meeting_active": False, "weekly_coordination_active": False,
+    })
+    use_cases = _use_cases(repo)
+    use_cases.load([
+        _class(1, "Ursula", "1r COM", day="Dilluns", start="8:00", duration=2),
+        _class(2, "Ursula", "1r COM", day="Dilluns", start="10:00", duration=2),
+        _class(3, "Ursula", "1r COM", day="Dimarts", start="8:00", duration=2),
+        _class(4, "Ursula", "1r COM", day="Dimarts", start="10:00", duration=2),
+    ])
+
+    result = use_cases.assign_center_and_coordination_hours()
+    hour_index = use_cases._half_hour_grid()[1]
+
+    for day in ("Dilluns", "Dimarts"):
+        day_activities = sorted(
+            (item for item in result["activities"] if item["teacher"] == "Ursula" and item["day"] == day),
+            key=lambda item: hour_index[item["start"]],
+        )
+        intervals = []
+        for item in day_activities:
+            start_index = hour_index[item["start"]]
+            intervals.append((start_index, start_index + item["duration"]))
+        assert all(first[1] == second[0] for first, second in zip(intervals, intervals[1:]))
+
+    for subject in ("Hores de centre", "Coordinació"):
+        assert sum(
+            item["duration"] for item in result["activities"]
+            if item["teacher"] == "Ursula" and item["subject"] == subject
+        ) == 4
+
+
 def test_centre_hours_empty_does_not_break():
     repo = AcademicDataRepository()
     repo.create_teacher({"name": "Ursula", "active": True, "center_hours": None})

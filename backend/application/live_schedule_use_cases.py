@@ -1014,10 +1014,10 @@ class LiveScheduleUseCases:
         group: str = "",
     ) -> tuple:
         """Col·loca `blocks_needed` blocs de 30 min per a `teacher` com a
-        `subject`, enganxats abans o després de les classes que ja tingui
-        cada dia, sense superar les 12h/dia (_MAX_DAILY_BLOCKS) si és
-        evitable. Si no hi caben enlloc, els assigna igualment al final
-        del darrer dia amb classes i ho marca com a conflicte."""
+        `subject`: primer omple els forats entre activitats de tots els dies,
+        preservant el dinar, i després reparteix la resta en blocs enganxats
+        a les activitats existents. No supera les 12h/dia (_MAX_DAILY_BLOCKS)
+        si és evitable. Si no hi caben enlloc, ho marca com a conflicte."""
         added: List[Dict[str, Any]] = []
         exceeded: List[Dict[str, Any]] = []
 
@@ -1026,29 +1026,24 @@ class LiveScheduleUseCases:
             if any(teacher in teacher_names(a.teacher) and a.day == day for a in self._engine.state.all())
         ]
 
-        for day in teacher_days:
-            if blocks_needed <= 0:
-                break
-
-            day_activities = sorted(
+        def day_activities(day: str) -> List[Activity]:
+            return sorted(
                 (a for a in self._engine.state.all() if teacher in teacher_names(a.teacher) and a.day == day),
                 key=lambda a: hour_index.get(a.start, -1),
             )
-            if not day_activities:
-                continue
 
-            used_blocks = sum(a.duration for a in day_activities)
-            free_blocks = self._MAX_DAILY_BLOCKS - used_blocks
-            if free_blocks <= 0:
-                continue
-            # Primer, omple els forats entre classes (matí i tarda el mateix dia),
-            # deixant lliure el temps de dinar (1 h, o el que hi hagi si el forat
-            # és més curt) quan el forat creua el migdia.
-            lunch_from = hour_index.get(self._LUNCH_MORNING_BEFORE, 0)
-            lunch_to = hour_index.get(self._LUNCH_AFTERNOON_FROM, len(hour_names))
-            for previous, following in zip(day_activities, day_activities[1:]):
-                if blocks_needed <= 0 or free_blocks <= 0:
-                    break
+        lunch_from = hour_index.get(self._LUNCH_MORNING_BEFORE, 0)
+        lunch_to = hour_index.get(self._LUNCH_AFTERNOON_FROM, len(hour_names))
+
+        # Primer omple els forats més petits (incloent el dinar preservat) per
+        # tancar-ne tants com sigui possible abans d'afegir hores als extrems.
+        gaps = []
+        free_by_day = {}
+        for day in teacher_days:
+            activities = day_activities(day)
+            used_blocks = sum(a.duration for a in activities)
+            free_by_day[day] = max(0, self._MAX_DAILY_BLOCKS - used_blocks)
+            for previous, following in zip(activities, activities[1:]):
                 gap_start = hour_index.get(previous.start, -1) + previous.duration
                 gap_end = hour_index.get(following.start, -1)
                 gap = gap_end - gap_start
@@ -1057,67 +1052,107 @@ class LiveScheduleUseCases:
                 crosses_midday = gap_start < lunch_to and gap_end > lunch_from
                 lunch_slots = 3 if gap >= 6 else 2
                 fill = gap - (min(lunch_slots, gap) if crosses_midday else 0)
-                fill = min(fill, blocks_needed, free_blocks)
-                if fill <= 0:
-                    continue
-                result = self.add_manual_activity(
-                    subject=subject, day=day, start=hour_names[gap_start], duration=fill, teacher=teacher, group=group
-                )
-                if result.get("ok"):
-                    added.append({"teacher": teacher, "day": day, "start": hour_names[gap_start], "duration": fill, "subject": subject, "group": group})
-                    blocks_needed -= fill
-                    free_blocks -= fill
+                if fill > 0:
+                    gaps.append((fill, teacher_days.index(day), gap_start, day))
+
+        for fill, _day_order, gap_start, day in sorted(gaps):
             if blocks_needed <= 0:
                 break
-            day_activities = sorted(
-                (a for a in self._engine.state.all() if teacher in teacher_names(a.teacher) and a.day == day),
-                key=lambda a: hour_index.get(a.start, -1),
-            )
-            chunk = min(blocks_needed, free_blocks)
-            if chunk <= 0:
+            fill = min(fill, blocks_needed, free_by_day[day])
+            if fill <= 0:
                 continue
+            result = self.add_manual_activity(
+                subject=subject, day=day, start=hour_names[gap_start],
+                duration=fill, teacher=teacher, group=group,
+            )
+            if result.get("ok"):
+                added.append({
+                    "teacher": teacher, "day": day, "start": hour_names[gap_start],
+                    "duration": fill, "subject": subject, "group": group,
+                })
+                blocks_needed -= fill
+                free_by_day[day] -= fill
 
+        days_without_edge_slot = set()
+        while blocks_needed > 0:
+            candidates = []
+            for day in teacher_days:
+                if day in days_without_edge_slot:
+                    continue
+                activities = day_activities(day)
+                if not activities:
+                    continue
+                used_blocks = sum(a.duration for a in activities)
+                free_blocks = self._MAX_DAILY_BLOCKS - used_blocks
+                if free_blocks > 0:
+                    candidates.append((used_blocks, teacher_days.index(day), day, free_blocks, activities))
+            if not candidates:
+                break
+
+            total_blocks = sum(item[0] for item in candidates) + blocks_needed
+            target_blocks = (total_blocks + len(candidates) - 1) // len(candidates)
+            used_blocks, _day_order, day, free_blocks, activities = min(candidates)
+            balanced_chunk = max(1, target_blocks - used_blocks)
+            chunk = min(
+                blocks_needed,
+                free_blocks,
+                blocks_needed if subject == "Tutoria" else balanced_chunk,
+            )
+            first_start = hour_index.get(activities[0].start, -1)
+            last_end = hour_index.get(activities[-1].start, -1) + activities[-1].duration
+            edge_options = (
+                (last_end, chunk, False),
+                (first_start, chunk, True),
+            )
             placed = False
-            last = day_activities[-1]
-            last_end_idx = hour_index.get(last.start, -1) + last.duration
-            if 0 <= last_end_idx and last_end_idx + chunk <= len(hour_names):
-                start_name = hour_names[last_end_idx]
-                result = self.add_manual_activity(subject=subject, day=day, start=start_name, duration=chunk, teacher=teacher, group=group)
-                if result.get("ok"):
-                    added.append({"teacher": teacher, "day": day, "start": start_name, "duration": chunk, "subject": subject, "group": group})
-                    blocks_needed -= chunk
-                    placed = True
-
-            if not placed:
-                first = day_activities[0]
-                first_start_idx = hour_index.get(first.start, -1)
-                place_blocks = min(chunk, first_start_idx) if first_start_idx > 0 else 0
-                if place_blocks > 0:
-                    start_idx = first_start_idx - place_blocks
+            for edge, capacity, before in edge_options:
+                if edge < 0:
+                    continue
+                capacity = min(capacity, edge if before else len(hour_names) - edge)
+                for place_blocks in range(capacity, 0, -1):
+                    start_idx = edge - place_blocks if before else edge
                     start_name = hour_names[start_idx]
-                    result = self.add_manual_activity(subject=subject, day=day, start=start_name, duration=place_blocks, teacher=teacher, group=group)
-                    if result.get("ok"):
-                        added.append({"teacher": teacher, "day": day, "start": start_name, "duration": place_blocks, "subject": subject, "group": group})
-                        blocks_needed -= place_blocks
+                    result = self.add_manual_activity(
+                        subject=subject, day=day, start=start_name,
+                        duration=place_blocks, teacher=teacher, group=group,
+                    )
+                    if not result.get("ok"):
+                        continue
+                    added.append({
+                        "teacher": teacher, "day": day, "start": start_name,
+                        "duration": place_blocks, "subject": subject, "group": group,
+                    })
+                    blocks_needed -= place_blocks
+                    placed = True
+                    break
+                if placed:
+                    break
+            if not placed:
+                days_without_edge_slot.add(day)
 
+        # Darrer recurs: conserva l'horari complet i deixa constància si cal
+        # superar el límit diari per no descartar hores assignades.
         if blocks_needed > 0 and teacher_days:
             day = teacher_days[-1]
-            day_activities = sorted(
-                (a for a in self._engine.state.all() if teacher in teacher_names(a.teacher) and a.day == day),
-                key=lambda a: hour_index.get(a.start, -1),
-            )
-            if day_activities:
-                last = day_activities[-1]
-                last_end_idx = hour_index.get(last.start, -1) + last.duration
-                if 0 <= last_end_idx < len(hour_names):
-                    place_blocks = min(blocks_needed, len(hour_names) - last_end_idx)
-                    if place_blocks > 0:
-                        start_name = hour_names[last_end_idx]
-                        result = self.add_manual_activity(subject=subject, day=day, start=start_name, duration=place_blocks, teacher=teacher, group=group)
-                        if result.get("ok"):
-                            added.append({"teacher": teacher, "day": day, "start": start_name, "duration": place_blocks, "subject": subject, "group": group})
-                            blocks_needed -= place_blocks
-                            exceeded.append({"teacher": teacher, "day": day, "subject": subject, "extra_blocks": place_blocks})
+            activities = day_activities(day)
+            if activities:
+                last_end = hour_index.get(activities[-1].start, -1) + activities[-1].duration
+                if 0 <= last_end < len(hour_names):
+                    place_blocks = min(blocks_needed, len(hour_names) - last_end)
+                    result = self.add_manual_activity(
+                        subject=subject, day=day, start=hour_names[last_end],
+                        duration=place_blocks, teacher=teacher, group=group,
+                    )
+                    if result.get("ok"):
+                        added.append({
+                            "teacher": teacher, "day": day, "start": hour_names[last_end],
+                            "duration": place_blocks, "subject": subject, "group": group,
+                        })
+                        blocks_needed -= place_blocks
+                        exceeded.append({
+                            "teacher": teacher, "day": day, "subject": subject,
+                            "extra_blocks": place_blocks,
+                        })
 
         return blocks_needed, added, exceeded
 
