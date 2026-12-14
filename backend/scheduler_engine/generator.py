@@ -17,6 +17,7 @@ except ModuleNotFoundError:  # pragma: no cover
 from .models import Activity, Conflict, GenerationContext, GenerationResult, ScheduleProposal, ScheduledActivity, TimeSlot
 from .placement_strategy import GreedyPlacementStrategy, PlacementStrategy
 from .preference_policy import SchedulePreferencePolicy
+from .shared_group_rules import is_shared_gi_gp_day_edge, is_shared_gi_gp_group
 from .quarter_utils import group_names, is_valid_quarter_pair, normalize_group_name, parent_and_quarter, parent_and_quarter as _parent_and_quarter, quarter_suffix
 from .constraints.group_same_subject_day import group_break_between
 from .solver_repair import solve_requirements, solver_available
@@ -139,6 +140,7 @@ class SchedulerGenerator:
             scheduled_activities = self._arrange_consecutive_pairs(scheduled_activities, context)
             scheduled_activities = self._arrange_support_activities(scheduled_activities, context)
             scheduled_activities = self._repair_group_gaps(scheduled_activities, context)
+            scheduled_activities = self._arrange_shared_group_day_edges(scheduled_activities, context)
             if not scheduled_activities and placement_warnings:
                 # Totes les passades fallen sobre els mateixos blocs: es
                 # substitueix en lloc d'afegir, o les incidències es dupliquen.
@@ -2059,6 +2061,197 @@ class SchedulerGenerator:
                             key = (after[2], after[1], after[0], moved_distance, slot.day, slot.period)
                             if best is None or key < best[0]:
                                 best = (key, trial)
+            if best is None:
+                break
+            activities = best[1]
+
+        return self._arrange_shared_group_day_edges(activities, context)
+
+    def _arrange_shared_group_day_edges(
+        self,
+        activities: List[ScheduledActivity],
+        context: GenerationContext,
+    ) -> List[ScheduledActivity]:
+        if not activities:
+            return activities
+
+        strategy = self._placement_strategy
+        activities = list(activities)
+
+        def activity_group(item: ScheduledActivity):
+            metadata = item.teaching_block.metadata or {}
+            return item.group_id or metadata.get("group_id") or metadata.get("group")
+
+        def is_class_activity(item: ScheduledActivity) -> bool:
+            metadata = item.teaching_block.metadata or {}
+            group_id = activity_group(item)
+            return bool(
+                group_id
+                and not (item.metadata or {}).get("synthetic")
+                and not metadata.get("synthetic")
+                and not is_non_class_subject(metadata.get("subject"))
+                and not is_non_lective_tutoria(metadata.get("subject"), group_id)
+            )
+
+        def is_shared_activity(item: ScheduledActivity) -> bool:
+            return is_class_activity(item) and is_shared_gi_gp_group(activity_group(item))
+
+        def intervals(items: Sequence[ScheduledActivity]) -> list[tuple]:
+            result = []
+            for item in items:
+                if not is_class_activity(item):
+                    continue
+                result.append((
+                    activity_group(item),
+                    item.day,
+                    item.start_timeslot.period,
+                    item.duration,
+                ))
+            return result
+
+        def edge_count(items: Sequence[ScheduledActivity]) -> int:
+            all_items = (
+                list(context.existing_scheduled_activities)
+                + list(context.fixed_activities)
+                + list(items)
+            )
+            return SchedulePreferencePolicy.shared_group_day_edge_violations(intervals(all_items))
+
+        def options(shared: ScheduledActivity, companions: Sequence[ScheduledActivity]):
+            cluster = [shared, *companions]
+            cluster_ids = {id(item) for item in cluster}
+            groups = set(group_names(activity_group(shared)))
+            start = min(item.start_timeslot.period for item in cluster)
+            end = max(item.start_timeslot.period + item.duration for item in cluster)
+            day_items = [
+                item
+                for item in activities
+                if id(item) not in cluster_ids
+                and item.day == shared.day
+                and groups.intersection(group_names(activity_group(item)))
+                and is_class_activity(item)
+            ]
+            before = [
+                item for item in day_items
+                if item.start_timeslot.period + item.duration <= start
+            ]
+            after = [
+                item for item in day_items
+                if item.start_timeslot.period >= end
+            ]
+            if len(before) + len(after) != len(day_items):
+                return []
+
+            span = end - start
+            plans = []
+            if before:
+                first_start = min([start] + [item.start_timeslot.period for item in before])
+                plans.append((
+                    [(item, item.start_timeslot.period + span) for item in before],
+                    first_start,
+                    True,
+                ))
+            if after:
+                last_end = max([end] + [
+                    item.start_timeslot.period + item.duration for item in after
+                ])
+                plans.append((
+                    [(item, item.start_timeslot.period - span) for item in after],
+                    last_end - span,
+                    False,
+                ))
+
+            results = []
+            for shifted, cluster_start, to_start in plans:
+                movers = cluster + [item for item, _ in shifted]
+                if not all(self._is_quarter_movable(item) for item in movers):
+                    continue
+                mover_ids = {id(item) for item in movers}
+                rest = [item for item in activities if id(item) not in mover_ids]
+                cluster_moves = [
+                    (item, cluster_start + item.start_timeslot.period - start)
+                    for item in cluster
+                ]
+                placement_order = (
+                    cluster_moves + sorted(shifted, key=lambda pair: pair[1])
+                    if to_start
+                    else sorted(shifted, key=lambda pair: pair[1]) + cluster_moves
+                )
+                placed = []
+                for item, period in placement_order:
+                    placement = strategy.place_at_slot(
+                        item.teaching_block,
+                        context,
+                        rest + placed,
+                        TimeSlot(day=shared.day, period=period),
+                        skip_group_gap_check=True,
+                    )
+                    if placement is None:
+                        break
+                    placed.append(placement)
+                else:
+                    results.append(rest + placed)
+            return results
+
+        for _ in range(self._REPAIR_MAX_MOVES):
+            current_edge_count = edge_count(activities)
+            if current_edge_count == 0:
+                break
+            before = (
+                self._quarter_violations(activities),
+                self._group_gap_slots_total(activities),
+                self._teacher_gap_slots_total(activities),
+                current_edge_count,
+            )
+            all_items = (
+                list(context.existing_scheduled_activities)
+                + list(context.fixed_activities)
+                + activities
+            )
+            all_intervals = intervals(all_items)
+            misplaced = [
+                item for item in activities
+                if is_shared_activity(item)
+                and not is_shared_gi_gp_day_edge(
+                    activity_group(item),
+                    item.day,
+                    item.start_timeslot.period,
+                    item.duration,
+                    all_intervals,
+                )
+            ]
+            best = None
+            for shared in misplaced:
+                quarter = self._quarter_of(shared)
+                companions = [
+                    item for item in activities
+                    if item is not shared
+                    and quarter in {"1q", "2q"}
+                    and self._quarter_of(item) in {"1q", "2q"}
+                    and self._quarter_of(item) != quarter
+                    and item.day == shared.day
+                    and item.start_timeslot.period == shared.start_timeslot.period
+                    and bool(
+                        set(group_names(activity_group(item)))
+                        & set(group_names(activity_group(shared)))
+                    )
+                ]
+                for trial in options(shared, companions):
+                    after = (
+                        self._quarter_violations(trial),
+                        self._group_gap_slots_total(trial),
+                        self._teacher_gap_slots_total(trial),
+                        edge_count(trial),
+                    )
+                    if (
+                        after[0] <= before[0]
+                        and after[1] <= before[1]
+                        and after[2] <= before[2]
+                        and after[3] < before[3]
+                    ):
+                        key = (after[3], after[2], after[1], shared.day, shared.start_timeslot.period)
+                        if best is None or key < best[0]:
+                            best = (key, trial)
             if best is None:
                 break
             activities = best[1]

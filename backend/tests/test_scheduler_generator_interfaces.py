@@ -1889,6 +1889,78 @@ def test_arrange_quarters_leaves_aligned_pairs_and_edge_quarters_alone():
     }
 
 
+def test_arrange_quarters_moves_shared_gi_gp_pair_to_a_day_edge():
+    from scheduler_engine.shared_group_rules import is_shared_gi_gp_day_edge
+
+    generator = SchedulerGenerator()
+    _, context, block, placed = _quarter_fixture()
+    activities = [
+        placed(block("gp-before", "Projectes de GP", "GP", "T1", 4), day=0, period=14, duration=4),
+        placed(block("gi-before", "Projectes de GI", "GI", "T2", 4), day=0, period=14, duration=4),
+        placed(block("quarter-1", "Projectes UF4 1Q", "GP", "T3", 4), day=0, period=20, duration=4),
+        placed(
+            block("quarter-2", "Comunicacio projecte 2Q", "GI, GP", "T4", 4),
+            day=0,
+            period=20,
+            duration=4,
+        ),
+        placed(block("gp-after", "Disseny de GP", "GP", "T5"), day=0, period=24),
+        placed(block("gi-after", "Disseny de GI", "GI", "T6"), day=0, period=24),
+    ]
+
+    arranged = generator._arrange_quarter_activities(activities, context)
+    shared = next(item for item in arranged if item.teaching_block.id == "quarter-2")
+    partner = next(item for item in arranged if item.teaching_block.id == "quarter-1")
+    intervals = [
+        (item.group_id, item.day, item.start_timeslot.period, item.duration)
+        for item in arranged
+    ]
+
+    assert {item.teaching_block.id for item in arranged} == {
+        item.teaching_block.id for item in activities
+    }
+    assert (shared.day, shared.start_timeslot.period) == (partner.day, partner.start_timeslot.period)
+    assert is_shared_gi_gp_day_edge(
+        shared.group_id,
+        shared.day,
+        shared.start_timeslot.period,
+        shared.duration,
+        intervals,
+    )
+
+
+def test_arrange_shared_gi_gp_class_moves_it_out_of_the_middle():
+    from scheduler_engine.shared_group_rules import is_shared_gi_gp_day_edge
+
+    generator = SchedulerGenerator()
+    _, context, block, placed = _quarter_fixture()
+    activities = [
+        placed(block("gp-before", "Projectes GP", "GP", "T1"), day=0, period=14),
+        placed(block("gi-before", "Projectes GI", "GI", "T2"), day=0, period=14),
+        placed(block("shared", "Comunicacio", "GI, GP", "T3"), day=0, period=18),
+        placed(block("gp-after", "Disseny GP", "GP", "T4"), day=0, period=20),
+        placed(block("gi-after", "Disseny GI", "GI", "T5"), day=0, period=20),
+    ]
+
+    arranged = generator._arrange_shared_group_day_edges(activities, context)
+    shared = next(item for item in arranged if item.teaching_block.id == "shared")
+    intervals = [
+        (item.group_id, item.day, item.start_timeslot.period, item.duration)
+        for item in arranged
+    ]
+
+    assert {item.teaching_block.id for item in arranged} == {
+        item.teaching_block.id for item in activities
+    }
+    assert is_shared_gi_gp_day_edge(
+        shared.group_id,
+        shared.day,
+        shared.start_timeslot.period,
+        shared.duration,
+        intervals,
+    )
+
+
 def test_arrange_quarters_shares_a_slot_between_groups_for_the_same_teacher():
     generator = SchedulerGenerator()
     _, context, block, placed = _quarter_fixture()
