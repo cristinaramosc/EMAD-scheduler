@@ -2465,13 +2465,25 @@ export default function App() {
       setActivities((data.activities || []).map(normalizeTimetableActivity));
       setConflicts(data.conflicts || []);
       const addedCount = (data.added_meetings?.length || 0) + (data.added_hours?.length || 0);
-      const skippedCount = data.skipped_no_slot?.length || 0;
-      // Un professor sense cap dia amb classe on encabir les hores de
-      // centre/coordinació és un problema real d'horari: s'avisa sempre,
-      // encara que la crida sigui automàtica.
-      if (skippedCount > 0) {
+      const pendingCenterCoordination = (data.skipped_no_slot || []).filter((item) => {
+        const subject = String(item.subject || "");
+        return (
+          (Number(item.pending_blocks) > 0 && ["Hores de centre", "Coordinació"].includes(subject)) ||
+          (item.reason === "no_common_slot" && subject.startsWith("Coordinació"))
+        );
+      });
+      const pendingTeachers = [...new Set(
+        pendingCenterCoordination.flatMap((item) => [
+          ...(item.teacher ? [item.teacher] : []),
+          ...(Array.isArray(item.teachers) ? item.teachers : []),
+        ])
+      )];
+      if (pendingCenterCoordination.length > 0) {
+        const affected = pendingTeachers.length
+          ? ` a ${pendingTeachers.length} professor(s): ${pendingTeachers.join(", ")}`
+          : "";
         setError(
-          `${skippedCount} professor(s) no tenen cap dia amb classe on encabir les hores de centre/coordinació.`
+          `No s'han pogut col·locar totes les hores de centre/coordinació${affected}.`
         );
       } else if (!silent) {
         setSuccessMessage(`S'han afegit ${addedCount} hores de centre/coordinació.`);

@@ -169,6 +169,79 @@ def test_centre_hours_empty_does_not_break():
     assert result["ok"] is True
 
 
+def test_centre_hours_can_use_a_lective_day_without_classes():
+    repo = AcademicDataRepository()
+    repo.create_teacher({"name": "Ursula", "active": True, "center_hours": 2})
+    repo.upsert_teacher_restriction({
+        "teacher": "Ursula", "weekly_meeting_active": False, "weekly_coordination_active": False,
+    })
+    use_cases = _use_cases(repo)
+
+    result = use_cases.assign_center_and_coordination_hours()
+
+    center_hours = [
+        item for item in result["activities"]
+        if item["teacher"] == "Ursula" and item["subject"] == "Hores de centre"
+    ]
+    assert sum(item["duration"] for item in center_hours) == 4
+    assert not any(
+        item.get("teacher") == "Ursula"
+        and item.get("subject") == "Hores de centre"
+        and item.get("reason") == "no_existing_day"
+        for item in result["skipped_no_slot"]
+    )
+
+
+def test_centre_hours_skip_unavailable_empty_days():
+    repo = AcademicDataRepository()
+    repo.create_teacher({"name": "Ursula", "active": True, "center_hours": 1})
+    repo.upsert_teacher_restriction({
+        "teacher": "Ursula", "weekly_meeting_active": False, "weekly_coordination_active": False,
+    })
+    use_cases = _use_cases(repo)
+    hour_names, _ = use_cases._half_hour_grid()
+    blocked_monday = {
+        ("teacher", "ursula"): {(0, period) for period in range(len(hour_names))}
+    }
+    use_cases._engine.configuration_provider = lambda: {
+        "day_names": use_cases._DAY_ORDER,
+        "hour_names": hour_names,
+        "blocked_slots": blocked_monday,
+    }
+
+    result = use_cases.assign_center_and_coordination_hours()
+
+    center_hours = [
+        item for item in result["activities"]
+        if item["teacher"] == "Ursula" and item["subject"] == "Hores de centre"
+    ]
+    assert sum(item["duration"] for item in center_hours) == 2
+    assert {item["day"] for item in center_hours} == {"Dimarts"}
+
+
+def test_centre_hours_do_not_add_an_attendance_day_over_the_limit():
+    repo = AcademicDataRepository()
+    repo.create_teacher({"name": "Ursula", "active": True, "center_hours": 0.5})
+    repo.upsert_teacher_restriction({
+        "teacher": "Ursula", "weekly_meeting_active": False, "weekly_coordination_active": False,
+    })
+    use_cases = _use_cases(repo)
+    use_cases.load([_class(1, "Ursula", "1r COM", start="8:00", duration=24)])
+    hour_names, _ = use_cases._half_hour_grid()
+    use_cases._engine.configuration_provider = lambda: {
+        "day_names": use_cases._DAY_ORDER,
+        "hour_names": hour_names,
+        "teacher_max_attendance_days_constraints": {"ursula": 1},
+    }
+
+    result = use_cases.assign_center_and_coordination_hours()
+
+    ursula_days = {
+        item["day"] for item in result["activities"] if item["teacher"] == "Ursula"
+    }
+    assert ursula_days == {"Dilluns"}
+
+
 def test_centre_hours_leave_two_and_three_lunch_slots():
     repo = AcademicDataRepository()
     repo.create_teacher({"name": "Ursula", "active": True, "center_hours": 4})

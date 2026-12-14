@@ -1023,6 +1023,7 @@ class LiveScheduleUseCases:
         hour_names: List[str],
         hour_index: Dict[str, int],
         group: str = "",
+        allow_new_attendance_days: bool = False,
     ) -> tuple:
         """Col·loca `blocks_needed` blocs de 30 min per a `teacher` com a
         `subject`: primer omple els forats entre activitats de tots els dies,
@@ -1140,6 +1141,161 @@ class LiveScheduleUseCases:
                     break
             if not placed:
                 days_without_edge_slot.add(day)
+
+        if blocks_needed > 0 and allow_new_attendance_days:
+            attempted_days = set()
+            while blocks_needed > 0:
+                baseline_conflicts = self._engine.validate()
+                configuration = getattr(self._engine.state, "configuration", None) or {}
+                current_activities = self._engine.state.all()
+                current_teacher_days = {
+                    activity.day
+                    for activity in current_activities
+                    if teacher.casefold() in {
+                        item.strip().casefold() for item in teacher_names(activity.teacher)
+                    }
+                }
+
+                attendance_limits = configuration.get("teacher_max_attendance_days_constraints") or {}
+                try:
+                    max_attendance_days = int(attendance_limits.get(teacher.strip().casefold()))
+                except (TypeError, ValueError):
+                    max_attendance_days = 0
+                if max_attendance_days > 0 and len(current_teacher_days) >= max_attendance_days:
+                    break
+
+                day_order = configuration.get("day_names") or self._DAY_ORDER
+                candidates = [
+                    day for day in day_order
+                    if day not in current_teacher_days and day not in attempted_days
+                ]
+                if not candidates:
+                    break
+
+                center_subjects = {"hores de centre", "coordinació"}
+                day = min(
+                    candidates,
+                    key=lambda candidate_day: (
+                        sum(
+                            activity.duration
+                            for activity in current_activities
+                            if activity.day == candidate_day
+                            and (activity.subject or "").strip().casefold() in center_subjects
+                        ),
+                        day_order.index(candidate_day),
+                    ),
+                )
+                attempted_days.add(day)
+
+                day_indices = {name: index for index, name in enumerate(day_order)}
+                blocked_for_teacher = set()
+                for (kind, name), slots in (configuration.get("blocked_slots") or {}).items():
+                    if kind == "teacher" and str(name).strip().casefold() == teacher.strip().casefold():
+                        blocked_for_teacher.update(slots)
+
+                place_blocks = min(blocks_needed, self._MAX_DAILY_BLOCKS)
+                lunch_start = hour_index.get("12:00")
+                lunch_resume = hour_index.get("13:00")
+                lunch_window_end = hour_index.get(self._LUNCH_AFTERNOON_FROM, lunch_start or 0)
+                day_index = day_indices.get(day)
+                baseline_keys = {self._conflict_key(conflict) for conflict in baseline_conflicts}
+                selected_plan = None
+
+                for start_index in range(len(hour_names)):
+                    if (
+                        place_blocks > 8
+                        and lunch_start is not None
+                        and lunch_start <= start_index < lunch_window_end
+                    ):
+                        continue
+
+                    if (
+                        lunch_start is not None
+                        and lunch_resume is not None
+                        and start_index < lunch_start < start_index + place_blocks
+                    ):
+                        before_lunch = lunch_start - start_index
+                        plan = [
+                            (start_index, before_lunch),
+                            (lunch_resume, place_blocks - before_lunch),
+                        ]
+                    else:
+                        plan = [(start_index, place_blocks)]
+
+                    if any(start + duration > len(hour_names) for start, duration in plan):
+                        continue
+                    if day_index is not None and any(
+                        (day_index, period) in blocked_for_teacher
+                        for start, duration in plan
+                        for period in range(start, start + duration)
+                    ):
+                        continue
+
+                    candidate_schedule = Schedule()
+                    for activity in current_activities:
+                        candidate_schedule.add(activity)
+                    candidate_schedule.configuration = configuration
+                    next_id = max((activity.id for activity in current_activities), default=0) + 1
+                    for offset, (start, duration) in enumerate(plan):
+                        candidate_schedule.add(Activity(
+                            id=next_id + offset,
+                            teacher=teacher,
+                            subject=subject,
+                            group=group,
+                            room="",
+                            day=day,
+                            start=hour_names[start],
+                            duration=duration,
+                        ))
+                    candidate_conflicts = self._engine.validate(candidate_schedule)
+                    if any(
+                        self._conflict_key(conflict) not in baseline_keys
+                        for conflict in candidate_conflicts
+                    ):
+                        continue
+
+                    selected_plan = plan
+                    break
+
+                if selected_plan is None:
+                    continue
+
+                plan_added = []
+                committed_ids = []
+                for start, duration in selected_plan:
+                    result = self.add_manual_activity(
+                        subject=subject,
+                        day=day,
+                        start=hour_names[start],
+                        duration=duration,
+                        teacher=teacher,
+                        group=group,
+                    )
+                    if not result.get("ok"):
+                        for activity_id in committed_ids:
+                            activity = next(
+                                (item for item in self._engine.state.all() if item.id == activity_id),
+                                None,
+                            )
+                            if activity is not None:
+                                self._engine.state.remove(activity)
+                        if committed_ids:
+                            self._persist_active_schedule(clear_proposal=False)
+                        plan_added = []
+                        break
+                    committed_ids.append(result["activity"]["id"])
+                    plan_added.append({
+                        "teacher": teacher,
+                        "day": day,
+                        "start": hour_names[start],
+                        "duration": duration,
+                        "subject": subject,
+                        "group": group,
+                    })
+
+                if plan_added:
+                    added.extend(plan_added)
+                    blocks_needed -= sum(item["duration"] for item in plan_added)
 
         # Darrer recurs: conserva l'horari complet i deixa constància si cal
         # superar el límit diari per no descartar hores assignades.
@@ -1448,6 +1604,7 @@ class LiveScheduleUseCases:
                 pending, added, exceeded = self._place_extra_hours_for_teacher(
                     teacher=name, subject=subject, blocks_needed=blocks_needed,
                     hour_names=hour_names, hour_index=hour_index,
+                    allow_new_attendance_days=True,
                 )
                 added_hours.extend(added)
                 daily_hours_exceeded.extend(exceeded)
