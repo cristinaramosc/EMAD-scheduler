@@ -153,6 +153,44 @@ def test_activity_with_two_teachers_shows_in_both_teacher_schedules():
     assert use_cases.teacher_schedule("Anna")["activities"][0]["id"] == 2
 
 
+def test_pdf_export_uses_active_schedule_when_a_proposal_is_pending(monkeypatch):
+    from io import BytesIO
+
+    from routes import scheduler_live
+
+    repo = AcademicDataRepository()
+    working_timetable_repo = _MemoryRepo()
+    use_cases = LiveScheduleUseCases(
+        engine=SchedulerEngine(),
+        working_timetable_repo=working_timetable_repo,
+        academic_data_repo=repo,
+    )
+    active_activities = [
+        _class(1, "Bego", "2n APGI", subject="Obra Final"),
+        _class(2, "Bego", "", day="Dimarts", start="16:00", duration=2, subject="Hores de centre"),
+    ]
+    use_cases.load(active_activities)
+    working_timetable_repo.save_snapshot(
+        WorkingTimetableSnapshot(
+            active_schedule=active_activities,
+            current_proposal={"activities": [active_activities[0]]},
+        )
+    )
+    exported_activities = []
+
+    def build_pdf(activities, **_kwargs):
+        exported_activities.extend(activities)
+        return BytesIO(b"%PDF-")
+
+    monkeypatch.setattr(scheduler_live, "get_live_schedule_use_cases", lambda: use_cases)
+    monkeypatch.setattr(scheduler_live, "build_schedule_pdf", build_pdf)
+
+    response = scheduler_live.export_schedule_pdf()
+
+    assert response.media_type == "application/pdf"
+    assert any(activity["subject"] == "Hores de centre" for activity in exported_activities)
+
+
 def test_centre_hours_stick_to_classes_taught_together_with_another_teacher():
     repo = AcademicDataRepository()
     repo.create_teacher({"name": "Marta", "active": True, "center_hours": 1})

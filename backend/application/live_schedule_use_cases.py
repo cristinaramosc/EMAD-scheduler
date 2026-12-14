@@ -121,6 +121,17 @@ class LiveScheduleUseCases:
         activitat com a "TUTOR/A" a la graella del PDF.
         """
         activities = self.state().get("activities", [])
+        return self._add_tutor_names(activities)
+
+    def export_active_activities(self) -> List[Dict[str, Any]]:
+        """Retorna l'horari actiu, sense substituir-lo per una proposta pendent."""
+        activities = [
+            serialize_activity(activity)
+            for activity in self._engine.state.all()
+        ]
+        return self._add_tutor_names(activities)
+
+    def _add_tutor_names(self, activities: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         tutor_by_group = self._group_tutors_by_individual_name()
         if not tutor_by_group:
             return activities

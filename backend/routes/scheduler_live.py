@@ -59,7 +59,7 @@ def export_schedule_pdf(show_dni: bool = False):
     del professorat d'EMAD (blocs de colors segons el tipus d'activitat).
     `show_dni=true` afegeix el DNI a la pàgina de cada professor."""
     use_cases = get_live_schedule_use_cases()
-    activities = use_cases.export_activities()
+    activities = use_cases.export_active_activities()
     buffer = build_schedule_pdf(activities, teachers=use_cases.export_teachers(), show_dni=show_dni)
     return StreamingResponse(
         buffer,
