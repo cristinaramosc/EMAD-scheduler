@@ -11,7 +11,12 @@ try:
     from backend.repositories.academic_data_repository import AcademicDataRepository
     from backend.scheduler_engine.quarter_utils import group_names, is_valid_quarter_pair, parent_and_quarter as _parent_and_quarter, quarter_suffix
     from backend.scheduler_engine.teacher_utils import teacher_names
-    from backend.scheduler_engine.subject_utils import FIXED_MEETING_BLOCKS, FIXED_MEETING_DAY, is_tutoria_subject
+    from backend.scheduler_engine.subject_utils import (
+        FIXED_MEETING_BLOCKS,
+        FIXED_MEETING_DAY,
+        is_non_class_subject,
+        is_tutoria_subject,
+    )
     from backend.services.contract_hours import contract_hours
     from backend.services.coordination_meetings import is_joint_coordination_subject
     from backend.services.schedule_pdf_exporter import classify_activity
@@ -22,7 +27,12 @@ except ModuleNotFoundError:  # pragma: no cover
     from repositories.academic_data_repository import AcademicDataRepository
     from scheduler_engine.quarter_utils import group_names, is_valid_quarter_pair, parent_and_quarter as _parent_and_quarter, quarter_suffix
     from scheduler_engine.teacher_utils import teacher_names
-    from scheduler_engine.subject_utils import FIXED_MEETING_BLOCKS, FIXED_MEETING_DAY, is_tutoria_subject
+    from scheduler_engine.subject_utils import (
+        FIXED_MEETING_BLOCKS,
+        FIXED_MEETING_DAY,
+        is_non_class_subject,
+        is_tutoria_subject,
+    )
     from services.contract_hours import contract_hours
     from services.coordination_meetings import is_joint_coordination_subject
     from services.schedule_pdf_exporter import classify_activity
@@ -890,8 +900,8 @@ class LiveScheduleUseCases:
 
     def assign_teacher_lunch_breaks(self) -> Dict[str, Any]:
         """Afegeix una hora de dinar (entre les 12h i les 16h) a cada
-        professor que tingui classe abans de les 12h i també a partir de
-        les 16h el mateix dia, si encara no en té cap assignada."""
+        professor amb activitat abans de les 12h i fins a les 16h o més,
+        si encara no en té cap assignada."""
         self._ensure_active_schedule_from_proposal()
         hour_names = []
         hour = 8 * 60
@@ -915,36 +925,43 @@ class LiveScheduleUseCases:
         skipped_no_slot = []
         for (teacher, day), day_activities in by_teacher_day.items():
             has_morning = any(hour_index[a.start] < morning_limit for a in day_activities)
-            has_afternoon = any(hour_index[a.start] >= afternoon_start for a in day_activities)
-            already_has_lunch = any((a.subject or "").strip().lower() == "dinar" for a in day_activities)
+            has_afternoon = any(
+                hour_index[a.start] + max(int(a.duration or 1), 1) >= afternoon_start
+                for a in day_activities
+            )
+            already_has_lunch = any(
+                (a.subject or "").strip().casefold() == "dinar"
+                and a.duration == 2
+                and morning_limit <= hour_index[a.start]
+                and hour_index[a.start] + a.duration <= hour_index[self._LUNCH_AFTERNOON_FROM]
+                for a in day_activities
+            )
             if not (has_morning and has_afternoon) or already_has_lunch:
                 continue
 
-            occupied_starts = {a.start for a in day_activities}
-            chosen_start = None
+            occupied = set()
+            for activity in day_activities:
+                start_idx = hour_index[activity.start]
+                occupied.update(range(start_idx, start_idx + max(int(activity.duration or 1), 1)))
+
+            placed = False
             for start in self._LUNCH_WINDOW_STARTS:
                 start_idx = hour_index[start]
-                second_half = hour_names[start_idx + 1] if start_idx + 1 < len(hour_names) else None
-                if start in occupied_starts:
+                if any(period in occupied for period in range(start_idx, start_idx + 2)):
                     continue
-                if second_half and second_half in occupied_starts:
-                    continue
-                chosen_start = start
-                break
-
-            if chosen_start is None:
+                result = self.add_manual_activity(
+                    subject="Dinar",
+                    day=day,
+                    start=start,
+                    duration=2,
+                    teacher=teacher,
+                )
+                if result.get("ok"):
+                    added.append({"teacher": teacher, "day": day, "start": start})
+                    placed = True
+                    break
+            if not placed:
                 skipped_no_slot.append({"teacher": teacher, "day": day})
-                continue
-
-            result = self.add_manual_activity(
-                subject="Dinar",
-                day=day,
-                start=chosen_start,
-                duration=2,
-                teacher=teacher,
-            )
-            if result.get("ok"):
-                added.append({"teacher": teacher, "day": day, "start": chosen_start})
 
         return {
             "ok": True,
@@ -1026,46 +1043,122 @@ class LiveScheduleUseCases:
         allow_new_attendance_days: bool = False,
     ) -> tuple:
         """Col·loca `blocks_needed` blocs de 30 min per a `teacher` com a
-        `subject`: primer omple els forats entre activitats de tots els dies,
-        preservant el dinar, i després reparteix la resta en blocs enganxats
+        `subject`: primer tanca els forats interns, reservant exactament una
+        hora de dinar quan el dia inclou matí i tarda; després enganxa la resta
         a les activitats existents. No supera les 12h/dia (_MAX_DAILY_BLOCKS)
         si és evitable. Si no hi caben enlloc, ho marca com a conflicte."""
         added: List[Dict[str, Any]] = []
         exceeded: List[Dict[str, Any]] = []
 
+        self._engine.validate()
+        configuration = getattr(self._engine.state, "configuration", None) or {}
         teacher_days = [
             day for day in self._DAY_ORDER
-            if any(teacher in teacher_names(a.teacher) and a.day == day for a in self._engine.state.all())
+            if any(
+                teacher.casefold() == str(name).strip().casefold()
+                for a in self._engine.state.all()
+                if a.day == day
+                for name in teacher_names(a.teacher)
+            )
         ]
 
         def day_activities(day: str) -> List[Activity]:
             return sorted(
-                (a for a in self._engine.state.all() if teacher in teacher_names(a.teacher) and a.day == day),
+                (
+                    a for a in self._engine.state.all()
+                    if a.day == day and any(
+                        teacher.casefold() == str(name).strip().casefold()
+                        for name in teacher_names(a.teacher)
+                    )
+                ),
                 key=lambda a: hour_index.get(a.start, -1),
             )
 
         lunch_from = hour_index.get(self._LUNCH_MORNING_BEFORE, 0)
         lunch_to = hour_index.get(self._LUNCH_AFTERNOON_FROM, len(hour_names))
+        day_indices = {
+            str(name).casefold(): index
+            for index, name in enumerate(configuration.get("day_names") or self._DAY_ORDER)
+        }
+        blocked_slots = set()
+        for (kind, name), slots in (configuration.get("blocked_slots") or {}).items():
+            if (
+                kind == "teacher"
+                and teacher.casefold() == str(name).strip().casefold()
+            ):
+                blocked_slots.update(slots)
 
-        # Primer omple els forats més petits (incloent el dinar preservat) per
-        # tancar-ne tants com sigui possible abans d'afegir hores als extrems.
+        def lunch_slots(day: str, activities: List[Activity]) -> set:
+            explicit_lunch = [
+                activity for activity in activities
+                if (activity.subject or "").strip().casefold() == "dinar"
+            ]
+            if explicit_lunch:
+                return {
+                    period
+                    for activity in explicit_lunch
+                    for period in range(
+                        hour_index.get(activity.start, -1),
+                        hour_index.get(activity.start, -1) + max(int(activity.duration or 1), 1),
+                    )
+                    if lunch_from <= period < lunch_to
+                }
+
+            intervals = [
+                (hour_index.get(activity.start, -1),
+                 hour_index.get(activity.start, -1) + max(int(activity.duration or 1), 1))
+                for activity in activities
+                if hour_index.get(activity.start, -1) >= 0
+            ]
+            if not any(start < lunch_from for start, _end in intervals):
+                return set()
+            if not any(end >= lunch_to for _start, end in intervals):
+                return set()
+            occupied = {
+                period
+                for start, end in intervals
+                for period in range(start, end)
+            }
+            return next(
+                (
+                    {start, start + 1}
+                    for start in range(lunch_from, lunch_to - 1)
+                    if start not in occupied and start + 1 not in occupied
+                ),
+                set(),
+            )
+
+        # Omple primer els forats interns; els blocs reservats per dinar i els
+        # períodes no disponibles no es consideren forats laborables.
         gaps = []
         free_by_day = {}
         for day in teacher_days:
             activities = day_activities(day)
             used_blocks = sum(a.duration for a in activities)
             free_by_day[day] = max(0, self._MAX_DAILY_BLOCKS - used_blocks)
+            reserved_lunch = lunch_slots(day, activities)
+            day_index = day_indices.get(day.casefold())
             for previous, following in zip(activities, activities[1:]):
                 gap_start = hour_index.get(previous.start, -1) + previous.duration
                 gap_end = hour_index.get(following.start, -1)
-                gap = gap_end - gap_start
-                if gap_start < 0 or gap <= 0:
+                if gap_start < 0 or gap_end <= gap_start:
                     continue
-                crosses_midday = gap_start < lunch_to and gap_end > lunch_from
-                lunch_slots = 3 if gap >= 6 else 2
-                fill = gap - (min(lunch_slots, gap) if crosses_midday else 0)
-                if fill > 0:
-                    gaps.append((fill, teacher_days.index(day), gap_start, day))
+                run_start = None
+                for period in range(gap_start, gap_end + 1):
+                    unavailable = (
+                        day_index is not None
+                        and (day_index, period) in blocked_slots
+                    )
+                    is_free = (
+                        period < gap_end
+                        and period not in reserved_lunch
+                        and not unavailable
+                    )
+                    if is_free and run_start is None:
+                        run_start = period
+                    elif not is_free and run_start is not None:
+                        gaps.append((period - run_start, teacher_days.index(day), run_start, day))
+                        run_start = None
 
         for fill, _day_order, gap_start, day in sorted(gaps):
             if blocks_needed <= 0:
@@ -1209,7 +1302,12 @@ class LiveScheduleUseCases:
                     ):
                         continue
 
-                    if (
+                    candidate_needs_lunch = (
+                        lunch_start is not None
+                        and start_index < lunch_start
+                        and start_index + place_blocks >= lunch_window_end
+                    )
+                    if candidate_needs_lunch and (
                         lunch_start is not None
                         and lunch_resume is not None
                         and start_index < lunch_start < start_index + place_blocks
@@ -1588,14 +1686,21 @@ class LiveScheduleUseCases:
             for tutored_group in tutored_groups.get(name.casefold(), []):
                 if self._group_has_tutoria(tutored_group):
                     continue
-                pending, added, exceeded = self._place_extra_hours_for_teacher(
-                    teacher=name, subject="Tutoria", blocks_needed=self._TUTORIA_BLOCKS,
-                    hour_names=hour_names, hour_index=hour_index, group=tutored_group,
+                pending, added = self._place_tutoria_for_teacher(
+                    teacher=name,
+                    group=tutored_group,
+                    hour_names=hour_names,
+                    hour_index=hour_index,
                 )
                 added_hours.extend(added)
-                daily_hours_exceeded.extend(exceeded)
                 if pending > 0:
-                    skipped_no_slot.append({"teacher": name, "subject": "Tutoria", "group": tutored_group, "reason": "no_existing_day", "pending_blocks": pending})
+                    skipped_no_slot.append({
+                        "teacher": name,
+                        "subject": "Tutoria",
+                        "group": tutored_group,
+                        "reason": "no_student_lective_slot",
+                        "pending_blocks": pending,
+                    })
 
             for subject, remaining in (("Hores de centre", remaining_center), ("Coordinació", remaining_coordination)):
                 blocks_needed = round(remaining * 2)
@@ -1624,6 +1729,101 @@ class LiveScheduleUseCases:
 
     #: Durada de la Tutoria automàtica: 1 h (2 blocs de 30 min).
     _TUTORIA_BLOCKS = 2
+
+    def _place_tutoria_for_teacher(
+        self,
+        teacher: str,
+        group: str,
+        hour_names: List[str],
+        hour_index: Dict[str, int],
+    ) -> tuple:
+        """Col·loca una tutoria d'una hora dins la jornada lectiva del grup."""
+        target_groups = set(group_names(group))
+        pfi_group = any(name.casefold() == "pfi" for name in target_groups)
+        student_slots: Dict[str, set] = {}
+        group_intervals: Dict[str, List[tuple]] = {}
+
+        for activity in self._engine.state.all():
+            if (
+                not target_groups.intersection(group_names(activity.group))
+                or is_non_class_subject(activity.subject)
+                or is_tutoria_subject(activity.subject)
+                or (activity.subject or "").strip().casefold() == "dinar"
+                or activity.day not in self._DAY_ORDER
+            ):
+                continue
+            start = hour_index.get(activity.start, -1)
+            if start < 0:
+                continue
+            end = start + max(int(activity.duration or 1), 1)
+            group_intervals.setdefault(activity.day, []).append((start, end))
+            student_slots.setdefault(activity.day, set()).update(range(start, end))
+
+        candidates = set()
+        for day, slots in student_slots.items():
+            if pfi_group:
+                intervals = group_intervals[day]
+                first = min(start for start, _end in intervals)
+                last = max(end for _start, end in intervals)
+                candidates.update((day, start) for start in range(first, last - 1))
+            else:
+                candidates.update(
+                    (day, start)
+                    for start in slots
+                    if start + 1 in slots
+                )
+
+        teacher_intervals: Dict[str, List[tuple]] = {}
+        for activity in self._engine.state.all():
+            if not any(
+                teacher.casefold() == str(name).strip().casefold()
+                for name in teacher_names(activity.teacher)
+            ):
+                continue
+            start = hour_index.get(activity.start, -1)
+            if start >= 0:
+                teacher_intervals.setdefault(activity.day, []).append(
+                    (start, start + max(int(activity.duration or 1), 1))
+                )
+
+        def candidate_key(candidate: tuple) -> tuple:
+            day, start = candidate
+            day_intervals = teacher_intervals.get(day, [])
+            if not day_intervals:
+                return (len(hour_names), self._DAY_ORDER.index(day), start)
+            distances = [
+                start - end if end <= start else begin - (start + self._TUTORIA_BLOCKS)
+                for begin, end in day_intervals
+                if end <= start or start + self._TUTORIA_BLOCKS <= begin
+            ]
+            distance = min(distances, default=len(hour_names))
+            return (distance, self._DAY_ORDER.index(day), start)
+
+        for day, start in sorted(candidates, key=candidate_key):
+            if any(
+                interval_start < start + self._TUTORIA_BLOCKS and start < interval_end
+                for interval_start, interval_end in teacher_intervals.get(day, [])
+            ):
+                continue
+            result = self.add_manual_activity(
+                subject="Tutoria",
+                day=day,
+                start=hour_names[start],
+                duration=self._TUTORIA_BLOCKS,
+                teacher=teacher,
+                group=group,
+            )
+            if result.get("ok"):
+                return 0, [{
+                    "teacher": teacher,
+                    "day": day,
+                    "start": hour_names[start],
+                    "duration": self._TUTORIA_BLOCKS,
+                    "subject": "Tutoria",
+                    "group": group,
+                }]
+
+        return self._TUTORIA_BLOCKS, []
 
     def _group_has_tutoria(self, group_name: str) -> bool:
         """True si l'horari actiu ja té una Tutoria per a aquest grup."""

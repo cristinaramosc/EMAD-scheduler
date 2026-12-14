@@ -2468,7 +2468,8 @@ export default function App() {
       const pendingCenterCoordination = (data.skipped_no_slot || []).filter((item) => {
         const subject = String(item.subject || "");
         return (
-          (Number(item.pending_blocks) > 0 && ["Hores de centre", "Coordinació"].includes(subject)) ||
+          (Number(item.pending_blocks) > 0
+            && ["Hores de centre", "Coordinació", "Tutoria"].includes(subject)) ||
           (item.reason === "no_common_slot" && subject.startsWith("Coordinació"))
         );
       });
@@ -2483,10 +2484,10 @@ export default function App() {
           ? ` a ${pendingTeachers.length} professor(s): ${pendingTeachers.join(", ")}`
           : "";
         setError(
-          `No s'han pogut col·locar totes les hores de centre/coordinació${affected}.`
+          `No s'han pogut col·locar totes les hores de centre/coordinació o les tutories${affected}.`
         );
       } else if (!silent) {
-        setSuccessMessage(`S'han afegit ${addedCount} hores de centre/coordinació.`);
+        setSuccessMessage(`S'han afegit ${addedCount} hores de centre/coordinació i tutoria.`);
       }
     } catch {
       if (!silent) setError("No s'han pogut assignar les hores de centre/coordinació.");

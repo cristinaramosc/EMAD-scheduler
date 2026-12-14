@@ -95,17 +95,26 @@ def test_centre_hours_follow_the_percentage_and_include_the_fixed_wednesday_bloc
     assert centre / 2 >= 4.5
 
 
-def test_tutor_gets_one_tutoria_hour_that_does_not_use_a_group_slot():
+def test_tutor_gets_consecutive_tutoria_during_the_students_lective_time():
     repo = AcademicDataRepository()
     repo.create_teacher({"name": "Eli", "active": True})
     repo.create_group({"name": "1r COM", "tutor": "Eli"})
     use_cases = _use_cases(repo)
-    use_cases.load([_class(1, "Eli", "1r COM", duration=4)])
+    use_cases.load([
+        _class(1, "Eli", "2n COM", start="8:00", duration=2),
+        _class(2, "Maria", "1r COM", start="10:00", duration=4),
+    ])
 
     result = use_cases.assign_center_and_coordination_hours()
     tutories = [a for a in result["activities"] if a["subject"] == "Tutoria"]
     assert len(tutories) == 1
-    assert tutories[0]["teacher"] == "Eli" and tutories[0]["group"] == "1r COM" and tutories[0]["duration"] == 2
+    assert (
+        tutories[0]["teacher"] == "Eli"
+        and tutories[0]["group"] == "1r COM"
+        and tutories[0]["day"] == "Dilluns"
+        and tutories[0]["start"] == "10:00"
+        and tutories[0]["duration"] == 2
+    )
 
     # Una segona passada no n'afegeix cap més.
     again = use_cases.assign_center_and_coordination_hours()
@@ -123,6 +132,25 @@ def test_existing_tutoria_is_not_duplicated():
     ])
     result = use_cases.assign_center_and_coordination_hours()
     assert len([a for a in result["activities"] if a["subject"] == "Tutoria"]) == 1
+
+
+def test_tutoria_is_not_placed_outside_the_students_lective_schedule():
+    repo = AcademicDataRepository()
+    repo.create_teacher({"name": "Eli", "active": True})
+    repo.create_group({"name": "1r COM", "tutor": "Eli"})
+    use_cases = _use_cases(repo)
+    use_cases.load([_class(1, "Eli", "2n COM", start="8:00", duration=2)])
+
+    result = use_cases.assign_center_and_coordination_hours()
+
+    assert not any(item["subject"] == "Tutoria" for item in result["activities"])
+    assert any(
+        item["subject"] == "Tutoria"
+        and item["group"] == "1r COM"
+        and item["pending_blocks"] == 2
+        and item["reason"] == "no_student_lective_slot"
+        for item in result["skipped_no_slot"]
+    )
 
 
 def test_hours_summary_counts_classes_tutoria_and_coordination_as_lective():

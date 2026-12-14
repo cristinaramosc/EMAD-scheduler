@@ -87,16 +87,80 @@ def test_centre_hours_fill_morning_afternoon_gap_and_leave_lunch():
         hour_names=hour_names, hour_index=hour_index,
     )
     result = {"activities": use_cases.state()["activities"]}
-    filled = [a for a in added if a["day"] == "Dijous" and a["start"] == "12:00"]
-    assert filled, "les hores de centre han d'omplir el forat entre matí i tarda"
-    # Entre les 12:00 i les 16:00 queda 1 h lliure per dinar.
+    filled = [a for a in added if a["day"] == "Dijous" and a["start"] == "13:00"]
+    assert filled, "les hores de centre han d'omplir el forat sense ocupar el dinar"
     occupied = set()
     for a in result["activities"]:
         if a["teacher"] == "Ursula" and a["day"] == "Dijous":
             h, m = map(int, a["start"].split(":"))
             occupied |= set(range((h * 60 + m) // 30, (h * 60 + m) // 30 + a["duration"]))
     free_midday = [s for s in range(24, 32) if s not in occupied]  # 12:00-16:00
-    assert len(free_midday) >= 2
+    assert len(free_midday) == 2
+
+
+def test_centre_hours_leave_exactly_one_hour_for_lunch_without_internal_gaps():
+    repo = AcademicDataRepository()
+    repo.create_teacher({"name": "Ursula", "active": True, "center_hours": 3})
+    repo.upsert_teacher_restriction({
+        "teacher": "Ursula", "weekly_meeting_active": False, "weekly_coordination_active": False,
+    })
+    use_cases = _use_cases(repo)
+    classes = [
+        _class(1, "Ursula", "1r COM", day="Dijous", start="10:00", duration=4),
+        _class(2, "Ursula", "1r COM", day="Dijous", start="16:00", duration=4),
+    ]
+    use_cases.load(classes)
+    hour_names, hour_index = use_cases._half_hour_grid()
+    use_cases.assign_teacher_lunch_breaks()
+    result = use_cases.assign_center_and_coordination_hours()
+
+    activities = [
+        item for item in result["activities"]
+        if item["teacher"] == "Ursula" and item["day"] == "Dijous"
+    ]
+    intervals = sorted(
+        (hour_index[item["start"]], hour_index[item["start"]] + item["duration"])
+        for item in activities
+    )
+    gaps = [
+        (first[1], second[0])
+        for first, second in zip(intervals, intervals[1:])
+        if first[1] < second[0]
+    ]
+
+    center_hours = [item for item in activities if item["subject"] == "Hores de centre"]
+    lunch = [item for item in activities if item["subject"] == "Dinar"]
+    assert sum(item["duration"] for item in center_hours) == 6
+    assert len(lunch) == 1 and lunch[0]["duration"] == 2
+    lunch_start = hour_index[lunch[0]["start"]]
+    assert hour_index["12:00"] <= lunch_start
+    assert lunch_start + 2 <= hour_index["16:00"]
+    assert {(item["id"], item["day"], item["start"], item["duration"]) for item in activities if item["subject"] == "Projectes"} == {
+        (item["id"], item["day"], item["start"], item["duration"])
+        for item in classes
+    }
+    assert gaps == []
+
+
+def test_lunch_is_added_when_afternoon_activity_ends_after_sixteen():
+    repo = AcademicDataRepository()
+    use_cases = _use_cases(repo)
+    use_cases.load([
+        _class(1, "Ursula", "1r COM", day="Dijous", start="9:00", duration=2),
+        _class(2, "Ursula", "1r COM", day="Dijous", start="15:30", duration=4),
+    ])
+
+    result = use_cases.assign_teacher_lunch_breaks()
+
+    lunch = [
+        item for item in result["activities"]
+        if item["teacher"] == "Ursula" and item["subject"] == "Dinar"
+    ]
+    assert len(lunch) == 1
+    assert lunch[0]["duration"] == 2
+    start_minutes = int(lunch[0]["start"].split(":")[0]) * 60 + int(lunch[0]["start"].split(":")[1])
+    assert 12 * 60 <= start_minutes
+    assert start_minutes + 60 <= 16 * 60
 
 
 def test_centre_hours_fill_gaps_across_all_days_before_extending_any_day():
