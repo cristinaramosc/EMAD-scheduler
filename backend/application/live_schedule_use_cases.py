@@ -1160,7 +1160,9 @@ class LiveScheduleUseCases:
                         gaps.append((period - run_start, teacher_days.index(day), run_start, day))
                         run_start = None
 
-        for fill, _day_order, gap_start, day in sorted(gaps):
+        for fill, _day_order, gap_start, day in sorted(
+            gaps, key=lambda gap: (-gap[0], gap[1], gap[2])
+        ):
             if blocks_needed <= 0:
                 break
             fill = min(fill, blocks_needed, free_by_day[day])
@@ -1589,6 +1591,34 @@ class LiveScheduleUseCases:
         self._ensure_active_schedule_from_proposal()
         hour_names, hour_index = self._half_hour_grid()
         restrictions = {r.get("teacher"): r for r in self._academic_data_repo.list_teacher_restrictions()}
+        teachers = self._academic_data_repo.list_teachers()
+        active_teachers = {
+            str(teacher.get("name") or "").strip().casefold()
+            for teacher in teachers
+            if teacher.get("name") and teacher.get("active", True)
+        }
+        reflowed_existing_hours = False
+        for activity in list(self._engine.state.all()):
+            activity_teacher_names = teacher_names(activity.teacher)
+            subject = (activity.subject or "").strip().casefold()
+            if (
+                len(activity_teacher_names) != 1
+                or activity_teacher_names[0].strip().casefold() not in active_teachers
+                or subject not in {"hores de centre", "coordinació"}
+            ):
+                continue
+            is_fixed_coordination = (
+                subject == "coordinació"
+                and activity.day.casefold() == self._FIXED_MEETING_DAY.casefold()
+                and any(
+                    fixed_subject.casefold() == subject and activity.start == fixed_start
+                    for fixed_subject, fixed_start in self._FIXED_MEETING_BLOCKS
+                )
+            )
+            if is_fixed_coordination:
+                continue
+            self._engine.state.remove(activity)
+            reflowed_existing_hours = True
 
         tutored_groups: Dict[str, List[str]] = {}
         for group in self._academic_data_repo.list_groups():
@@ -1612,7 +1642,7 @@ class LiveScheduleUseCases:
             shared_covered[member] = shared_covered.get(member, 0.0) + hours
         skipped_no_slot.extend(shared_skipped)
 
-        for teacher in self._academic_data_repo.list_teachers():
+        for teacher in teachers:
             name = teacher.get("name")
             if not name:
                 continue
@@ -1715,6 +1745,9 @@ class LiveScheduleUseCases:
                 daily_hours_exceeded.extend(exceeded)
                 if pending > 0:
                     skipped_no_slot.append({"teacher": name, "subject": subject, "reason": "no_existing_day", "pending_blocks": pending})
+
+        if reflowed_existing_hours:
+            self._persist_active_schedule(clear_proposal=False)
 
         return {
             "ok": True,

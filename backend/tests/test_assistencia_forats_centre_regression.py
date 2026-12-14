@@ -163,7 +163,7 @@ def test_lunch_is_added_when_afternoon_activity_ends_after_sixteen():
     assert start_minutes + 60 <= 16 * 60
 
 
-def test_centre_hours_fill_gaps_across_all_days_before_extending_any_day():
+def test_centre_hours_prioritize_largest_gap_before_extending_any_day():
     repo = AcademicDataRepository()
     repo.create_teacher({"name": "Ursula", "active": True, "center_hours": 2})
     use_cases = _use_cases(repo)
@@ -182,8 +182,58 @@ def test_centre_hours_fill_gaps_across_all_days_before_extending_any_day():
 
     assert pending == 0
     assert {(item["day"], item["start"], item["duration"]) for item in added} == {
-        ("Dilluns", "9:00", 2),
-        ("Dimarts", "9:00", 2),
+        ("Dilluns", "9:00", 4),
+    }
+
+
+def test_centre_hours_prioritize_the_largest_teacher_gap():
+    repo = AcademicDataRepository()
+    repo.create_teacher({"name": "Ursula", "active": True, "center_hours": 3})
+    repo.upsert_teacher_restriction({
+        "teacher": "Ursula", "weekly_meeting_active": False, "weekly_coordination_active": False,
+    })
+    use_cases = _use_cases(repo)
+    classes = [
+        _class(1, "Ursula", "1r COM", day="Dilluns", start="8:00", duration=2),
+        _class(2, "Ursula", "1r COM", day="Dilluns", start="10:00", duration=2),
+        _class(3, "Ursula", "1r COM", day="Dimarts", start="8:00", duration=2),
+        _class(4, "Ursula", "1r COM", day="Dimarts", start="11:00", duration=2),
+        _class(5, "Ursula", "1r COM", day="Dimecres", start="8:00", duration=2),
+        _class(6, "Ursula", "1r COM", day="Dimecres", start="12:00", duration=2),
+        _class(7, "Ursula", "1r COM", day="Dilluns", start="9:00", duration=2, subject="Hores de centre"),
+        _class(8, "Ursula", "1r COM", day="Dimarts", start="9:00", duration=4, subject="Hores de centre"),
+    ]
+    use_cases.load(classes)
+
+    result = use_cases.assign_center_and_coordination_hours()
+
+    center_hours = [
+        item for item in result["activities"]
+        if item["teacher"] == "Ursula" and item["subject"] == "Hores de centre"
+    ]
+    assert sum(item["duration"] for item in center_hours) == 6
+    assert {(item["day"], item["start"], item["duration"]) for item in center_hours} == {
+        ("Dimecres", "9:00", 6),
+    }
+    assert {
+        (item["id"], item["day"], item["start"], item["duration"])
+        for item in result["activities"]
+        if item["subject"] == "Projectes"
+    } == {
+        (item["id"], item["day"], item["start"], item["duration"])
+        for item in classes
+        if item["subject"] == "Projectes"
+    }
+
+    repeated_result = use_cases.assign_center_and_coordination_hours()
+    repeated_center_hours = [
+        item for item in repeated_result["activities"]
+        if item["teacher"] == "Ursula" and item["subject"] == "Hores de centre"
+    ]
+    assert {
+        (item["day"], item["start"], item["duration"]) for item in repeated_center_hours
+    } == {
+        (item["day"], item["start"], item["duration"]) for item in center_hours
     }
 
 
