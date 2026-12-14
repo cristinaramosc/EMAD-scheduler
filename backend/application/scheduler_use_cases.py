@@ -482,6 +482,10 @@ class SchedulerUseCases:
                 **(proposal.metadata or {}),
                 "default_breaks": [list(item) for item in default_breaks],
             }
+            proposal = self._apply_quarter_pair_alignment(proposal)
+            proposal.activities = self._repair_shared_gi_gp_day_edges(
+                proposal.activities, generator, context
+            )
             proposal.conflicts = self._scheduler_engine.validate(self._build_schedule(list(proposal.activities)))
         preferred_by_assignment: Dict[tuple, set] = {}
         for assignment in assignments:
@@ -655,37 +659,12 @@ class SchedulerUseCases:
             }
 
         self._scheduler_engine.load(accepted_schedule)
-        self._apply_default_breaks_to_restrictions((proposal.metadata or {}).get("default_breaks") or [])
         self._persist_active_schedule(clear_proposal=True)
         return {
             "ok": True,
             "message": "Proposal accepted",
             "unmet": serialize_conflicts(unmet),
         }
-
-    def _apply_default_breaks_to_restrictions(self, default_breaks: List[Any]) -> None:
-        """Posa per defecte el botó «Descans» (break_days/break_slots) dels dies on
-        la proposta acceptada ha obert un pati."""
-        if not default_breaks or getattr(self, "_academic_data_repo", None) is None:
-            return
-        for group, day, slot in default_breaks:
-            group_key = (group or "").strip().lower()
-            restriction = dict(
-                next(
-                    (
-                        item
-                        for item in self._academic_data_repo.list_group_restrictions()
-                        if (item.get("group") or "").strip().lower() == group_key
-                    ),
-                    {},
-                )
-            )
-            restriction["group"] = restriction.get("group") or group
-            restriction["break_days"] = sorted({*(restriction.get("break_days") or []), day})
-            restriction["break_slots"] = [
-                value for value in (restriction.get("break_slots") or []) if not str(value).startswith(f"{day} ")
-            ] + [slot]
-            self._academic_data_repo.upsert_group_restriction(restriction)
 
     def move_proposal_activity(
         self,
@@ -2577,6 +2556,108 @@ class SchedulerUseCases:
                 act_b.day, act_b.start = original_b
 
         return None
+
+    def _repair_shared_gi_gp_day_edges(
+        self,
+        activities: List[Activity],
+        generator: SchedulerGenerator,
+        context: GenerationContext,
+    ) -> List[Activity]:
+        day_names = context.configuration.get("day_names") or self._time_labels.get("day_names", [])
+        hour_names = context.configuration.get("hour_names") or self._time_labels.get("hour_names", [])
+        day_index = {name: index for index, name in enumerate(day_names)}
+        hour_index = {name: index for index, name in enumerate(hour_names)}
+        scheduled = []
+
+        for index, activity in enumerate(activities):
+            day = day_index.get(activity.day)
+            start = hour_index.get(activity.start)
+            if day is None or start is None:
+                return activities
+
+            duration = max(int(activity.duration or 1), 1)
+            block = TeachingBlock(
+                id=f"proposal-{activity.id}",
+                duration=duration / 2,
+                order=index,
+                duration_blocks=duration,
+                preferred_room_id=activity.room or None,
+                preferred_teacher_id=activity.teacher or None,
+                fixed=activity.fixed,
+                fixed_day=activity.day if activity.fixed else None,
+                fixed_start=activity.start if activity.fixed else None,
+                metadata={
+                    "proposal_index": index,
+                    "subject": activity.subject,
+                    "teacher": activity.teacher,
+                    "group": activity.group,
+                    "group_id": activity.group,
+                    "room": activity.room,
+                },
+            )
+            scheduled.append(ScheduledActivity(
+                teaching_block=block,
+                day=day,
+                start_timeslot=TimeSlot(day=day, period=start),
+                duration=duration,
+                room_id=activity.room or None,
+                teacher_id=activity.teacher or None,
+                group_id=activity.group or None,
+            ))
+
+        synthetic = tuple(
+            item
+            for item in context.existing_scheduled_activities
+            if (item.metadata or {}).get("synthetic")
+            or (item.teaching_block.metadata or {}).get("synthetic")
+        )
+        edge_context = GenerationContext(
+            school_calendar=context.school_calendar,
+            existing_scheduled_activities=synthetic,
+            blocked_time_slots=context.blocked_time_slots,
+            configuration=context.configuration,
+            random_seed=context.random_seed,
+        )
+        repaired = generator._arrange_shared_group_day_edges(scheduled, edge_context)
+        by_index = {
+            item.teaching_block.metadata["proposal_index"]: item
+            for item in repaired
+        }
+        if len(by_index) != len(activities):
+            return activities
+
+        candidate = []
+        changed = False
+        for index, activity in enumerate(activities):
+            item = by_index[index]
+            if item.day >= len(day_names) or item.start_timeslot.period >= len(hour_names):
+                return activities
+            day = day_names[item.day]
+            start = hour_names[item.start_timeslot.period]
+            changed = changed or (day, start) != (activity.day, activity.start)
+            candidate.append(Activity(
+                id=activity.id,
+                teacher=activity.teacher,
+                subject=activity.subject,
+                group=activity.group,
+                room=activity.room,
+                day=day,
+                start=start,
+                duration=activity.duration,
+                fixed=activity.fixed,
+            ))
+
+        if not changed:
+            return activities
+
+        baseline_keys = {
+            self._conflict_key(conflict)
+            for conflict in self._scheduler_engine.validate(self._build_schedule(activities))
+        }
+        candidate_conflicts = self._scheduler_engine.validate(self._build_schedule(candidate))
+        if any(self._conflict_key(conflict) not in baseline_keys for conflict in candidate_conflicts):
+            return activities
+        return candidate
 
     def _build_schedule(self, activities: List[Activity]) -> Schedule:
         schedule = Schedule()

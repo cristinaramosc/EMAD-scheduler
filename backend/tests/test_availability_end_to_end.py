@@ -149,6 +149,46 @@ def test_shared_gi_gp_classes_have_no_default_day_and_keep_explicit_preferences(
     assert use_cases._preferred_days_for({"group": "GP"}) is None
 
 
+def test_generated_shared_gi_gp_classes_are_at_a_day_edge_after_postprocessing():
+    from backend.scheduler_engine.shared_group_rules import is_shared_gi_gp_day_edge
+
+    client = _fresh_client_with_school()
+    result = client.post("/scheduler/generate", json={"requirement_ids": []}).json()
+
+    for proposal in result["proposals"]:
+        activities = [
+            item for item in proposal["activities"]
+            if item["subject"] not in NON_CLASS
+        ]
+        intervals = [
+            (item["group"], item["day"], INDEX[item["start"]], item["duration"])
+            for item in activities
+        ]
+        for activity in activities:
+            if set(_split(activity["group"])) != {"GI", "GP"}:
+                continue
+            same_day_intervals = [
+                item for item in activities
+                if item["day"] == activity["day"]
+                and set(_split(item["group"])) & {"GI", "GP"}
+            ]
+            assert is_shared_gi_gp_day_edge(
+                activity["group"],
+                activity["day"],
+                INDEX[activity["start"]],
+                activity["duration"],
+                intervals,
+            ), (
+                activity["subject"],
+                activity["day"],
+                activity["start"],
+                [
+                    (item["subject"], item["group"], item["start"], item["duration"])
+                    for item in same_day_intervals
+                ],
+            )
+
+
 def test_a_shared_assignment_can_keep_an_explicit_no_day_preference():
     client = _fresh_client_with_school()
     assignment = next(

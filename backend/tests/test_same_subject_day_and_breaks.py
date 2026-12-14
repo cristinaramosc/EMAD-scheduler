@@ -14,7 +14,7 @@ from application.scheduler_use_cases import SchedulerUseCases
 from repositories.academic_data_repository import AcademicDataRepository
 from repositories.working_timetable_repository import WorkingTimetableRepository, WorkingTimetableSnapshot
 from scheduler_engine.engine import SchedulerEngine
-from scheduler_engine.models import Activity, Schedule
+from scheduler_engine.models import Activity, Schedule, ScheduleProposal
 
 
 def _engine_conflicts(activities, **configuration):
@@ -518,32 +518,69 @@ def test_afternoon_groups_do_not_get_the_automatic_morning_pati():
     assert _starts(activities) == {1: "15:00", 2: "17:00"}
 
 
-def test_default_pati_is_reported_and_turns_the_break_button_on_when_accepted():
-    class _Repo:
-        def __init__(self):
-            self.saved = {}
+def test_accepting_proposal_does_not_save_its_automatic_group_breaks():
+    live = _build_live_use_cases()
+    uc = live.scheduler
+    academic_repo = live._academic_data_repo
+    academic_repo.upsert_group_restriction({
+        "group": "1r COM",
+        "break_days": [],
+        "break_slots": [],
+    })
+    proposal = ScheduleProposal(
+        id="proposal",
+        activities=[
+            _act(1, "A", "8:00", group="1r COM", duration=4),
+            _act(2, "B", "10:30", group="1r COM", duration=4),
+        ],
+        metadata={"default_breaks": [["1r COM", "Dilluns", "Dilluns 10:00"]]},
+    )
+    uc._proposal_store[proposal.id] = proposal
 
-        def list_group_restrictions(self):
-            return [dict(v) for v in self.saved.values()]
+    result = uc.accept_proposal(proposal.id)
 
-        def upsert_group_restriction(self, record):
-            self.saved[record["group"].lower()] = dict(record)
+    assert result["ok"] is True
+    restriction = next(
+        item for item in academic_repo.list_group_restrictions()
+        if item["group"] == "1r COM"
+    )
+    assert restriction["break_days"] == []
+    assert restriction["break_slots"] == []
 
-        def active_teacher_restrictions(self):
-            return []
 
-    uc = _pati_use_cases()
-    uc._academic_data_repo = _Repo()
-    activities = [_act(1, "A", "8:00", group="1r COM", duration=4), _act(2, "B", "10:00", group="1r COM", duration=4)]
-    breaks = []
-    uc._insert_default_group_breaks(activities, breaks)
-    # Generar no toca les restriccions (cada proposta té els seus patis)...
-    assert uc._academic_data_repo.saved == {}
-    assert breaks == [("1r COM", "Dilluns", "Dilluns 10:00")]
-    # ...i en acceptar-la el botó de descans queda posat.
-    uc._apply_default_breaks_to_restrictions(breaks)
-    saved = uc._academic_data_repo.saved["1r com"]
-    assert saved["break_days"] == ["Dilluns"] and saved["break_slots"] == ["Dilluns 10:00"]
+def test_final_proposal_repair_moves_shared_gi_gp_class_to_a_day_edge():
+    from backend.scheduler_engine.generator import SchedulerGenerator
+    from backend.scheduler_engine.models import GenerationContext, SchoolCalendar
+    from backend.scheduler_engine.shared_group_rules import is_shared_gi_gp_day_edge
+
+    live = _build_live_use_cases()
+    uc = live.scheduler
+    hour_names = _TIME_LABELS["hour_names"]
+    activities = [
+        _act(1, "Abans GP", hour_names[14], group="GP", day="Monday", teacher="T1"),
+        _act(2, "Abans GI", hour_names[14], group="GI", day="Monday", teacher="T2"),
+        _act(3, "Compartida", hour_names[18], group="GI, GP", day="Monday", teacher="T3"),
+        _act(4, "Després GP", hour_names[20], group="GP", day="Monday", teacher="T4"),
+        _act(5, "Després GI", hour_names[20], group="GI", day="Monday", teacher="T5"),
+    ]
+    context = GenerationContext(
+        school_calendar=SchoolCalendar(days=[0], periods_per_day=len(hour_names)),
+        configuration={"day_names": _TIME_LABELS["day_names"], "hour_names": hour_names},
+    )
+    initial_intervals = [
+        (item.group, 0, hour_names.index(item.start), item.duration) for item in activities
+    ]
+    assert not is_shared_gi_gp_day_edge(
+        "GI, GP", 0, hour_names.index(activities[2].start), activities[2].duration, initial_intervals
+    )
+
+    repaired = uc._repair_shared_gi_gp_day_edges(activities, SchedulerGenerator(), context)
+
+    shared = next(item for item in repaired if item.subject == "Compartida")
+    intervals = [(item.group, 0, hour_names.index(item.start), item.duration) for item in repaired]
+    assert is_shared_gi_gp_day_edge(
+        shared.group, 0, hour_names.index(shared.start), shared.duration, intervals
+    )
 
 
 def test_requirements_with_an_assigned_room_are_ordered_first():
