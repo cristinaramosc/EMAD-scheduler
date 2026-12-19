@@ -623,7 +623,9 @@ class SchedulerGenerator:
                 duration_blocks=duration,
                 preferred_room_id=(requirement.preferred_rooms[0] if requirement.preferred_rooms else None),
                 preferred_teacher_id=requirement.teacher_id,
-                fixed=False,
+                fixed=bool(requirement.fixed_day and requirement.fixed_start),
+                fixed_day=requirement.fixed_day,
+                fixed_start=requirement.fixed_start,
                 metadata={
                     "requirement_id": requirement.id,
                     "max_distribution_days": requirement.max_distribution_days,
@@ -719,6 +721,10 @@ class SchedulerGenerator:
                 carried_warnings.append(
                     f"No es compleix: {str(teacher).title()} ha de venir {limit + extra} dies (màxim {limit})."
                 )
+
+        # El solver no coneix la regla d'extrems de dia de les compartides GI/GP:
+        # s'hi aplica el mateix repàs que a les propostes del voraç.
+        scheduled_activities = self._arrange_shared_group_day_edges(scheduled_activities, context)
 
         proposal = self._build_proposal(scheduled_activities, carried_warnings, "phase-1", context)
         proposal.conflicts = self._detect_conflicts(proposal)

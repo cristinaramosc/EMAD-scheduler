@@ -4207,21 +4207,24 @@ export default function App() {
         </div>
       </header>
 
-      {error && (
-        <div
-          className="notice notice--toast notice--error"
-          onClick={() => setError("")}
-          style={{ cursor: "pointer" }}
-          title="Clica per tancar"
-        >
-          {error}
+      {(error || successMessage || isSaving || selectedActivityId !== null) && (
+        <div className="notification-stack">
+          {error && (
+            <div
+              className="notice notice--toast notice--error"
+              onClick={() => setError("")}
+              style={{ cursor: "pointer" }}
+              title="Clica per tancar"
+            >
+              {error}
+            </div>
+          )}
+          {successMessage && <div className="notice notice--toast notice--success">{successMessage}</div>}
+          {isSaving && <div className="notice notice--toast">Desant moviment</div>}
+          {selectedActivityId !== null && (
+            <div className="notice notice--toast">Activitat seleccionada: {selectedActivityId}</div>
+          )}
         </div>
-      )}
-      {successMessage && <div className="notice notice--toast notice--success">{successMessage}</div>}
-      {isSaving && <div className="notice notice--toast">Desant moviment</div>}
-
-      {selectedActivityId !== null && (
-        <div className="notice notice--toast notice--bottom">Activitat seleccionada: {selectedActivityId}</div>
       )}
 
       {currentScreen === "academic" && (

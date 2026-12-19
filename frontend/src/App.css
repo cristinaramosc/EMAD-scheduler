@@ -208,20 +208,22 @@ button.primary:hover:not(:disabled) {
   color: #1c7430;
 }
 
-/* Avisos flotants: no ocupen espai a la pàgina */
+.notification-stack {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
 .notice--toast {
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
-  left: 50%;
   margin: 0;
-  max-width: min(640px, 90vw);
+  max-width: min(640px, 100%);
   padding: 8px 18px;
-  position: fixed;
-  top: 12px;
-  transform: translateX(-50%);
-  z-index: 60;
 }
 
 .notice--toast.notice--success {
@@ -231,11 +233,6 @@ button.primary:hover:not(:disabled) {
 .notice--toast.notice--error {
   background: var(--color-danger-soft);
   pointer-events: auto;
-}
-
-.notice--toast.notice--bottom {
-  bottom: 16px;
-  top: auto;
 }
 
 .scheduler-layout {

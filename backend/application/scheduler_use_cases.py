@@ -482,9 +482,12 @@ class SchedulerUseCases:
                 **(proposal.metadata or {}),
                 "default_breaks": [list(item) for item in default_breaks],
             }
-            proposal = self._apply_quarter_pair_alignment(proposal)
+            # `_apply_quarter_pair_alignment` retorna una còpia de la proposta: el
+            # resultat s'ha de desar a la proposta original (la que es retorna),
+            # no a la còpia, o es perdrien el repàs d'extrems i els conflictes.
+            aligned_proposal = self._apply_quarter_pair_alignment(proposal)
             proposal.activities = self._repair_shared_gi_gp_day_edges(
-                proposal.activities, generator, context
+                aligned_proposal.activities, generator, context
             )
             proposal.conflicts = self._scheduler_engine.validate(self._build_schedule(list(proposal.activities)))
         preferred_by_assignment: Dict[tuple, set] = {}
@@ -2448,26 +2451,37 @@ class SchedulerUseCases:
                     if start in self._time_labels.get("hour_names", [])
                 ]
                 earliest_allowed_index = max(pair_start_indexes, default=0)
-                for first, second in ((act_a, act_b), (act_b, act_a)):
-                    if second.fixed:
-                        continue
-                    if first.start not in self._time_labels.get("hour_names", []):
-                        continue
-                    if self._time_labels["hour_names"].index(first.start) < earliest_allowed_index:
-                        continue
-                    original_day, original_start = second.day, second.start
-                    second.day, second.start = first.day, first.start
+                pair_names = set(group_names(act_a.group)) | set(group_names(act_b.group))
+                pair_days = {act_a.day, act_b.day}
+                gaps_before = self._group_gap_slots(activities, pair_names, pair_days)
+                # Primer s'alinea a la franja més tardana; només si això crea un
+                # conflicte o un forat al grup es prova la franja de la que
+                # comença abans.
+                for takes_later_start in (True, False):
+                    for first, second in ((act_a, act_b), (act_b, act_a)):
+                        if second.fixed:
+                            continue
+                        if first.start not in self._time_labels.get("hour_names", []):
+                            continue
+                        first_is_later = self._time_labels["hour_names"].index(first.start) >= earliest_allowed_index
+                        if first_is_later != takes_later_start:
+                            continue
+                        original_day, original_start = second.day, second.start
+                        second.day, second.start = first.day, first.start
 
-                    candidate_schedule = self._build_schedule(activities)
-                    candidate_conflicts = self._scheduler_engine.validate(candidate_schedule)
-                    new_keys = [
-                        conflict for conflict in candidate_conflicts
-                        if self._conflict_key(conflict) not in baseline_keys
-                    ]
-                    if not new_keys:
+                        candidate_schedule = self._build_schedule(activities)
+                        candidate_conflicts = self._scheduler_engine.validate(candidate_schedule)
+                        new_keys = [
+                            conflict for conflict in candidate_conflicts
+                            if self._conflict_key(conflict) not in baseline_keys
+                        ]
+                        if not new_keys and self._group_gap_slots(activities, pair_names, pair_days) <= gaps_before:
+                            aligned = True
+                            break
+
+                        second.day, second.start = original_day, original_start
+                    if aligned:
                         break
-
-                    second.day, second.start = original_day, original_start
 
         final_schedule = self._build_schedule(activities)
         final_conflicts = self._scheduler_engine.validate(final_schedule)
