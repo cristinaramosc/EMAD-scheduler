@@ -78,9 +78,10 @@ class TeacherMaxSpanConstraint(Constraint):
                     )
                 if max_span is not None and span > max_span:
                     long_days.append((span, day, latest))
-            # Un sol dia per setmana pot passar de l'amplada habitual: els altres
+            # Només els dies permesos per setmana poden passar de l'amplada habitual: els altres
             # (sempre queda el més llarg) són conflicte.
-            for span, day, latest in sorted(long_days, key=lambda item: -item[0])[1:]:
+            allowed_long = int(configuration.get("teacher_max_long_days") or 1)
+            for span, day, latest in sorted(long_days, key=lambda item: -item[0])[allowed_long:]:
                 conflicts.append(
                     Conflict(
                         type="teacher_max_span",

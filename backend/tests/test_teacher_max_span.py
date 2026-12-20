@@ -7,9 +7,11 @@ from backend.scheduler_engine.models.schedule import Schedule
 _HOURS = [f"{8 + i // 2}:{'00' if i % 2 == 0 else '30'}" for i in range(28)]
 
 
-def _schedule(activities, constraints, hard=None):
+def _schedule(activities, constraints, hard=None, long_days=None):
     schedule = Schedule(activities)
     schedule.configuration = {"hour_names": _HOURS, "teacher_max_span_constraints": constraints}
+    if long_days:
+        schedule.configuration["teacher_max_long_days"] = long_days
     if hard:
         schedule.configuration["teacher_hard_span_slots"] = hard
     return schedule
@@ -51,3 +53,15 @@ def test_day_within_limit_and_other_teachers_are_fine():
 def test_group_breaks_do_not_widen_the_day():
     acts = [_act(1, "A", "12:30", 2), _act(2, "Descans", "8:00", 1)]
     assert TeacherMaxSpanConstraint().validate(_schedule(acts, {"bego": 18})) == []
+
+
+def test_configured_number_of_long_days_is_allowed():
+    long_tuesday = [_act(1, "A", "10:30", 2), _act(2, "B", "19:30", 3)]
+    long_thursday = [_act(3, "C", "10:30", 2, day="Dijous"), _act(4, "D", "19:30", 3, day="Dijous")]
+    long_friday = [_act(5, "E", "10:30", 2, day="Divendres"), _act(6, "F", "19:30", 3, day="Divendres")]
+    two_ok = TeacherMaxSpanConstraint().validate(_schedule(long_tuesday + long_thursday, {"bego": 18}, hard=24, long_days=2))
+    three = TeacherMaxSpanConstraint().validate(
+        _schedule(long_tuesday + long_thursday + long_friday, {"bego": 18}, hard=24, long_days=2)
+    )
+    assert two_ok == []
+    assert [c.type for c in three] == ["teacher_max_span"]

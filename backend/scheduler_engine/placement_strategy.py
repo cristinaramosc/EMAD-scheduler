@@ -1662,9 +1662,11 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 hard_worst = max(hard_worst, span - int(hard_slots))
             if max_span is not None:
                 soft_worst = max(soft_worst, span - max_span)
-                if span > max_span and any(
-                    other != day and bounds[1] - bounds[0] > max_span for other, bounds in per_day.items()
-                ):
+                allowed_long = int(context.configuration.get("teacher_max_long_days") or 1)
+                other_long = sum(
+                    1 for other, bounds in per_day.items() if other != day and bounds[1] - bounds[0] > max_span
+                )
+                if span > max_span and other_long >= allowed_long:
                     second_long = True
         return max(soft_worst, 0), max(hard_worst, 0), second_long
 

@@ -375,6 +375,7 @@ class SchedulerUseCases:
                 "teacher_max_span_constraints": self._build_teacher_max_span_constraints(teacher_restrictions),
                 "teacher_max_span_strict": self._TEACHER_MAX_SPAN_STRICT,
                 "teacher_hard_span_slots": int(self._TEACHER_HARD_SPAN_HOURS * 2),
+                "teacher_max_long_days": self._TEACHER_MAX_LONG_DAYS,
                 "teacher_max_attendance_days_constraints": self._build_teacher_max_days_constraints(
                     teacher_restrictions, key="max_attendance_days"
                 ),
@@ -1742,9 +1743,11 @@ class SchedulerUseCases:
     # inclòs) no pot passar de 9 h. Un "Màx. hores/dia" explícit del professor
     # té prioritat; la resta de professors no tenen límit.
     _FULL_TIME_MIN_PCT = 95.0
-    _FULL_TIME_MAX_SPAN_HOURS = 12.0
+    _FULL_TIME_MAX_SPAN_HOURS = 9.0
     # Màxim absolut d'amplada del dia per a TOT el professorat: mai es pot superar.
     _TEACHER_HARD_SPAN_HOURS = 12.0
+    # Dies per setmana en què es pot superar l'amplada habitual (9 h), sempre sense passar de 12 h.
+    _TEACHER_MAX_LONG_DAYS = 2
     # False: l'amplada és una preferència forta (mai deixa una classe sense col·locar).
     # True: límit estricte (pot deixar classes sense col·locar si no hi caben).
     _TEACHER_MAX_SPAN_STRICT = False
@@ -2965,6 +2968,7 @@ class SchedulerUseCases:
             ),
             "teacher_max_span_strict": self._TEACHER_MAX_SPAN_STRICT,
             "teacher_hard_span_slots": int(self._TEACHER_HARD_SPAN_HOURS * 2),
+            "teacher_max_long_days": self._TEACHER_MAX_LONG_DAYS,
             "teacher_max_attendance_days_constraints": self._build_teacher_max_days_constraints(
                 self._academic_data_repo.active_teacher_restrictions(), key="max_attendance_days"
             ),
