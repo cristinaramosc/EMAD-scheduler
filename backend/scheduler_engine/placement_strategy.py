@@ -20,6 +20,7 @@ from .constraints.group_same_subject_day import (
 )
 from .constraints.teacher_max_attendance_days import get_teacher_max_attendance_days
 from .constraints.teacher_max_days import get_teacher_max_days
+from .constraints.teacher_max_span import get_teacher_max_span
 from .subject_utils import is_non_class_subject, is_non_lective_tutoria
 from .models import GenerationContext, ScheduledActivity, TimeSlot
 from .quarter_utils import group_names, is_valid_quarter_pair, normalize_group_name, parent_and_quarter as _parent_and_quarter, quarter_suffix
@@ -78,6 +79,18 @@ class GreedyPlacementStrategy(PlacementStrategy):
         """Primer amb tots els límits; només si no hi cap i la generació ho
         permet (`relax_attendance_days`), cedeix el màxim de dies d'assistència."""
         placement = self._place_core(teaching_block, context, current_scheduled_activities, excluded_days)
+        if (
+            placement is None
+            and context.configuration.get("teacher_max_span_constraints")
+            and not context.configuration.get("teacher_max_span_strict")
+        ):
+            # L'amplada màxima del dia del professor és una preferència forta:
+            # s'intenta complir, però no pot deixar una classe sense col·locar.
+            context.configuration["_span_relaxed_now"] = True
+            try:
+                placement = self._place_core(teaching_block, context, current_scheduled_activities, excluded_days)
+            finally:
+                context.configuration["_span_relaxed_now"] = False
         if placement is not None or not context.configuration.get("relax_attendance_days"):
             return placement
         context.configuration["_attendance_relaxed_now"] = True
@@ -191,6 +204,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
                     continue
                 if self._teacher_max_days_conflict_exists(teaching_block, slot, all_activities, context):
                     continue
+                if self._teacher_span_conflict_exists(teaching_block, slot, all_activities, context):
+                    continue
 
                 if self._room_conflict_exists(teaching_block, slot, day_activities, context):
                     continue
@@ -249,6 +264,20 @@ class GreedyPlacementStrategy(PlacementStrategy):
         all_activities: Sequence[ScheduledActivity],
         context: GenerationContext,
     ) -> tuple:
+        # L'excés d'amplada del dia del professor va primer: a la passada estricta
+        # sempre és 0 (no canvia res); a la de relaxació tria l'excés mínim.
+        return (
+            self._teacher_span_excess(teaching_block, day, slot.period, all_activities, context),
+        ) + self._slot_preference_key_base(teaching_block, day, slot, all_activities, context)
+
+    def _slot_preference_key_base(
+        self,
+        teaching_block: TeachingBlock,
+        day: int,
+        slot: TimeSlot,
+        all_activities: Sequence[ScheduledActivity],
+        context: GenerationContext,
+    ) -> tuple:
         group_id = None
         if teaching_block.metadata:
             group_id = teaching_block.metadata.get("group_id") or teaching_block.metadata.get("group")
@@ -277,6 +306,7 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 0 if is_day_edge else 1,
                 1 if gap_slots > 1 else 0,
                 gap_slots,
+                self._teacher_gap_penalty(teaching_block, day, slot, all_activities, context),
                 self._teacher_split_day_penalty(teaching_block, day, slot, all_activities, context),
                 afternoon_rank,
                 delta,
@@ -294,7 +324,7 @@ class GreedyPlacementStrategy(PlacementStrategy):
             morning_delta = abs(slot.period - morning_latest)
             gap_slots, _ = self._daily_gap_counts(group_id, day, slot, teaching_block.duration_blocks or 1, all_activities)
             preferred_day = self._preferred_day_penalty(teaching_block, day, context)
-            return (morning_rank, 1 if gap_slots > 1 else 0, preferred_day, gap_slots, morning_delta, teacher_split, day, slot.period)
+            return (morning_rank, 1 if gap_slots > 1 else 0, preferred_day, gap_slots, self._teacher_gap_penalty(teaching_block, day, slot, all_activities, context), morning_delta, teacher_split, day, slot.period)
 
         preferred_start = self._preferred_group_start_period(group_id, context)
         if preferred_start is not None:
@@ -306,7 +336,7 @@ class GreedyPlacementStrategy(PlacementStrategy):
 
         gap_slots, _ = self._daily_gap_counts(group_id, day, slot, teaching_block.duration_blocks or 1, all_activities)
         preferred_day = self._preferred_day_penalty(teaching_block, day, context)
-        return (afternoon_rank, 1 if gap_slots > 1 else 0, preferred_day, gap_slots, delta, teacher_split, day, slot.period)
+        return (afternoon_rank, 1 if gap_slots > 1 else 0, preferred_day, gap_slots, self._teacher_gap_penalty(teaching_block, day, slot, all_activities, context), delta, teacher_split, day, slot.period)
 
     @staticmethod
     def _is_shared_gp_gi_group(group_id: Optional[str]) -> bool:
@@ -460,6 +490,55 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 gap_windows += 1
 
         return gap_slots, gap_windows
+
+    def _teacher_gap_penalty(
+        self,
+        teaching_block: TeachingBlock,
+        day: int,
+        slot: TimeSlot,
+        all_activities: Sequence[ScheduledActivity],
+        context: GenerationContext,
+    ) -> int:
+        """Variació de franges buides internes (forats) a l'horari del professor
+        aquell dia si s'hi col·loca el bloc: negatiu si en tapa, 0 si no en
+        crea. Cada forat admet una franja lliure; al migdia (12:00-15:00), tres
+        (dinar). Així es prefereixen franges que enganxen el bloc a les altres
+        classes del professor."""
+        teachers = {name.casefold() for name in teacher_names(teaching_block.preferred_teacher_id)}
+        if not teachers:
+            return 0
+        hour_names = [str(name or "").strip() for name in (context.configuration.get("hour_names") or [])]
+        midday_from = hour_names.index("12:00") if "12:00" in hour_names else 8
+        midday_to = hour_names.index("15:00") if "15:00" in hour_names else 14
+
+        occupied = set()
+        for activity in all_activities:
+            if activity.day != day or self._is_synthetic_activity(activity):
+                continue
+            if teachers.isdisjoint({name.casefold() for name in teacher_names(activity.teacher_id)}):
+                continue
+            first = activity.start_timeslot.period
+            occupied.update(range(first, first + max(int(activity.duration or 1), 1)))
+        if not occupied:
+            return 0
+
+        def cost(periods: set) -> int:
+            low, high = min(periods), max(periods)
+            total, run = 0, 0
+            for period in range(low, high + 2):
+                if period <= high and period not in periods:
+                    run += 1
+                    continue
+                if run:
+                    start = period - run
+                    midday = start >= midday_from and period <= midday_to
+                    total += max(0, run - (3 if midday else 1))
+                    run = 0
+            return total
+
+        duration = max(int(teaching_block.duration_blocks or 1), 1)
+        candidate = set(range(slot.period, slot.period + duration))
+        return cost(occupied | candidate) - cost(occupied)
 
     _AFTERNOON_STARTS_AT = "14:30"
 
@@ -751,6 +830,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
                     continue
                 if self._teacher_max_days_conflict_exists(teaching_block, slot, all_activities, context):
                     continue
+                if self._teacher_span_conflict_exists(teaching_block, slot, all_activities, context):
+                    continue
                 if self._room_conflict_exists(teaching_block, slot, all_activities, context):
                     continue
 
@@ -997,6 +1078,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 continue
             if self._teacher_max_days_conflict_exists(teaching_block, slot, all_activities, context):
                 continue
+            if self._teacher_span_conflict_exists(teaching_block, slot, all_activities, context):
+                continue
             if self._room_conflict_exists(teaching_block, slot, all_activities, context):
                 continue
 
@@ -1087,6 +1170,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
         ):
             return None
         if self._teacher_max_days_conflict_exists(teaching_block, slot, all_activities, context):
+            return None
+        if self._teacher_span_conflict_exists(teaching_block, slot, all_activities, context):
             return None
         if self._room_conflict_exists(teaching_block, slot, day_activities, context):
             return None
@@ -1534,6 +1619,85 @@ class GreedyPlacementStrategy(PlacementStrategy):
             return False
 
         return len(used_days) >= max_days
+
+    def _teacher_span_info(
+        self,
+        teaching_block: TeachingBlock,
+        day: int,
+        start_period: int,
+        activities: Sequence[ScheduledActivity],
+        context: GenerationContext,
+    ) -> tuple:
+        """(excés_tou, excés_dur, segon_dia_llarg) d'amplada del dia del professor
+        si s'hi col·loca el bloc. Excés tou: franges per sobre de l'amplada
+        habitual (jornada completa). Excés dur: franges per sobre del màxim
+        absolut (mai es pot superar). Segon dia llarg: el bloc faria un segon dia
+        de la setmana per sobre de l'amplada habitual."""
+        soft_constraints = context.configuration.get("teacher_max_span_constraints") or {}
+        hard_slots = context.configuration.get("teacher_hard_span_slots")
+        if not soft_constraints and not hard_slots:
+            return 0, 0, False
+        teacher_id = (teaching_block.metadata or {}).get("teacher") or teaching_block.preferred_teacher_id
+        duration = max(int(teaching_block.duration_blocks or 1), 1)
+        soft_worst = hard_worst = 0
+        second_long = False
+        for teacher_name in teacher_names(teacher_id):
+            key = teacher_name.casefold()
+            max_span = get_teacher_max_span(teacher_name, soft_constraints)
+            per_day: dict = {}
+            for activity in activities:
+                if self._is_synthetic_activity(activity):
+                    continue
+                if key not in {name.casefold() for name in teacher_names(activity.teacher_id)}:
+                    continue
+                first = activity.start_timeslot.period
+                bounds = per_day.setdefault(activity.day, [first, first])
+                bounds[0] = min(bounds[0], first)
+                bounds[1] = max(bounds[1], first + max(int(activity.duration or 1), 1))
+            low, high = start_period, start_period + duration
+            if day in per_day:
+                low, high = min(low, per_day[day][0]), max(high, per_day[day][1])
+            span = high - low
+            if hard_slots:
+                hard_worst = max(hard_worst, span - int(hard_slots))
+            if max_span is not None:
+                soft_worst = max(soft_worst, span - max_span)
+                if span > max_span and any(
+                    other != day and bounds[1] - bounds[0] > max_span for other, bounds in per_day.items()
+                ):
+                    second_long = True
+        return max(soft_worst, 0), max(hard_worst, 0), second_long
+
+    def _teacher_span_excess(
+        self,
+        teaching_block: TeachingBlock,
+        day: int,
+        start_period: int,
+        activities: Sequence[ScheduledActivity],
+        context: GenerationContext,
+    ) -> int:
+        return self._teacher_span_info(teaching_block, day, start_period, activities, context)[0]
+
+    def _teacher_span_conflict_exists(
+        self,
+        teaching_block: TeachingBlock,
+        start_slot: TimeSlot,
+        activities: Sequence[ScheduledActivity],
+        context: GenerationContext,
+    ) -> bool:
+        """Amplada del dia del professor. Màxim absolut (11 h): mai es pot superar.
+        Amplada habitual (9 h): es pot superar només un dia a la setmana, i a la
+        passada de relaxació."""
+        if teaching_block.fixed and teaching_block.fixed_day and teaching_block.fixed_start:
+            return False
+        soft_excess, hard_excess, second_long = self._teacher_span_info(
+            teaching_block, start_slot.day, start_slot.period, activities, context
+        )
+        if hard_excess > 0:
+            return True
+        if context.configuration.get("_attendance_relaxed_now") or context.configuration.get("_span_relaxed_now"):
+            return second_long
+        return soft_excess > 0
 
     def _teacher_max_days_conflict_exists(
         self,

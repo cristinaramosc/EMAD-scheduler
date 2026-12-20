@@ -54,7 +54,7 @@ from .serializers import serialize_activity, serialize_conflict, serialize_confl
 
 
 # El màxim de dies d'assistència és cedible com a últim recurs: s'accepta i es mostra a `unmet`.
-RELAXED_CONFLICT_TYPES = {"group_same_subject_day", "teacher_max_days", "teacher_max_attendance_days"}
+RELAXED_CONFLICT_TYPES = {"group_same_subject_day", "teacher_max_days", "teacher_max_attendance_days", "teacher_max_span"}
 
 
 class SchedulerUseCases:
@@ -372,6 +372,9 @@ class SchedulerUseCases:
                 "group_max_days_constraints": self._build_group_max_days_constraints(group_restrictions),
                 "group_min_daily_hours_constraints": self._build_group_min_daily_hours_constraints(group_restrictions),
                 "teacher_max_days_constraints": self._build_teacher_max_days_constraints(teacher_restrictions),
+                "teacher_max_span_constraints": self._build_teacher_max_span_constraints(teacher_restrictions),
+                "teacher_max_span_strict": self._TEACHER_MAX_SPAN_STRICT,
+                "teacher_hard_span_slots": int(self._TEACHER_HARD_SPAN_HOURS * 2),
                 "teacher_max_attendance_days_constraints": self._build_teacher_max_days_constraints(
                     teacher_restrictions, key="max_attendance_days"
                 ),
@@ -573,6 +576,13 @@ class SchedulerUseCases:
             self._proposal_store[proposal.id] = proposal
 
         best_proposal = proposals[0]
+
+        # Forats dels professors: només es treballen a la proposta guanyadora (fer-ho
+        # a totes les propostes multiplicaria el temps de generació).
+        self._reduce_teacher_gaps(best_proposal.activities, assignments)
+        best_proposal.conflicts = self._scheduler_engine.validate(
+            self._build_schedule(list(best_proposal.activities))
+        )
 
         # Les reunions de coordinació que no s'han pogut planificar surten al
         # panell d'incidències de generació (s'afegeix després d'ordenar, perquè
@@ -1728,6 +1738,43 @@ class SchedulerUseCases:
         ]
         return [requirement for _, requirement in sorted(keyed, key=lambda item: item[0])]
 
+    # Professorat de jornada completa: el dia (primera a última activitat, dinar
+    # inclòs) no pot passar de 9 h. Un "Màx. hores/dia" explícit del professor
+    # té prioritat; la resta de professors no tenen límit.
+    _FULL_TIME_MIN_PCT = 95.0
+    _FULL_TIME_MAX_SPAN_HOURS = 12.0
+    # Màxim absolut d'amplada del dia per a TOT el professorat: mai es pot superar.
+    _TEACHER_HARD_SPAN_HOURS = 12.0
+    # False: l'amplada és una preferència forta (mai deixa una classe sense col·locar).
+    # True: límit estricte (pot deixar classes sense col·locar si no hi caben).
+    _TEACHER_MAX_SPAN_STRICT = False
+
+    def _build_teacher_max_span_constraints(
+        self, teacher_restrictions: List[Dict[str, Any]]
+    ) -> Dict[str, int]:
+        constraints: Dict[str, int] = {}
+        for teacher in self._academic_data_repo.list_teachers():
+            try:
+                pct = float(teacher.get("dedication_pct") or 0)
+            except (TypeError, ValueError):
+                continue
+            name = str(teacher.get("name") or "").strip().casefold()
+            if name and pct >= self._FULL_TIME_MIN_PCT:
+                constraints[name] = int(self._FULL_TIME_MAX_SPAN_HOURS * 2)
+        for restriction in teacher_restrictions:
+            raw = restriction.get("max_hours_per_day")
+            if raw in (None, ""):
+                continue
+            try:
+                slots = int(round(float(raw) * 2))
+            except (TypeError, ValueError):
+                continue
+            if slots <= 0:
+                continue
+            for name in teacher_names(restriction.get("teacher")):
+                constraints[name.casefold()] = slots
+        return constraints
+
     def _build_teacher_max_days_constraints(
         self,
         teacher_restrictions: List[Dict[str, Any]],
@@ -2169,6 +2216,201 @@ class SchedulerUseCases:
 
     # Activitats que no són classes del grup i no es poden moure a un altre dia.
     _NON_SPREADABLE_SUBJECTS = {"descans", "tutoria", "coordinació", "hores de centre", "reunió de claustre"}
+
+    def _reduce_teacher_gaps(self, activities: List[Activity], assignments: List[Dict[str, Any]]) -> int:
+        """Redueix els forats interns de l'horari dels professors (classes que
+        queden soltes, p. ex. una a les 15:00 i l'altra a les 20:00).
+
+        Regla: com a molt una franja lliure al dia, o fins a tres si cauen al
+        migdia (dinar). Es prova de moure una classe d'un sol professor i un sol
+        grup enganxant-la a una altra activitat del mateix professor un dia en
+        què ja ve (mai s'afegeixen dies d'assistència). Cada moviment només es
+        queda si baixa el cost de forats, no augmenta els forats del grup i no
+        crea cap conflicte nou al validador. No es toquen classes fixes, 1Q/2Q,
+        grups combinats, hores especials ni les lligades per "Consecutiva amb".
+        Retorna el nombre de moviments fets."""
+        hour_names = self._time_labels.get("hour_names", [])
+        hour_index = {name: position for position, name in enumerate(hour_names)}
+        if not hour_index:
+            return 0
+        last_period = len(hour_names) - 1  # l'última etiqueta només marca el final
+        midday_from = hour_index.get("12:00", 8)
+        midday_to = hour_index.get("15:00", 14)
+
+        protected = set()
+        for first, second in self._resolve_consecutive_pairs(assignments):
+            for item in (first, second):
+                protected.add((
+                    str(item.get("subject") or "").strip().casefold(),
+                    str(item.get("group") or "").strip().casefold(),
+                    str(item.get("teacher") or "").strip().casefold(),
+                ))
+
+        def teacher_day_cost(teacher: str, day: str) -> int:
+            occupied = set()
+            for item in activities:
+                if item.day != day or item.start not in hour_index:
+                    continue
+                if teacher in {name.strip().casefold() for name in teacher_names(item.teacher)}:
+                    first = hour_index[item.start]
+                    occupied.update(range(first, first + max(int(item.duration or 1), 1)))
+            if len(occupied) < 2:
+                return 0
+            cost, run = 0, 0
+            for period in range(min(occupied), max(occupied) + 2):
+                if period <= max(occupied) and period not in occupied:
+                    run += 1
+                    continue
+                if run:
+                    start = period - run
+                    midday = start >= midday_from and period <= midday_to
+                    cost += max(0, run - (3 if midday else 1))
+                    run = 0
+            return cost
+
+        def teacher_total(teacher: str) -> int:
+            return sum(teacher_day_cost(teacher, day) for day in {item.day for item in activities})
+
+        def group_first_start(group: str, day: str) -> Optional[int]:
+            starts = [
+                hour_index[other.start]
+                for other in activities
+                if other.day == day and other.start in hour_index and group in group_names(other.group)
+            ]
+            return min(starts) if starts else None
+
+        def movable(item: Activity) -> bool:
+            return (
+                not item.fixed
+                and len(teacher_names(item.teacher)) == 1
+                and len(group_names(item.group)) == 1
+                and (item.subject or "").strip().casefold() not in self._NON_SPREADABLE_SUBJECTS
+                and not is_non_class_subject(item.subject)
+                and quarter_suffix(item.subject) is None
+                and quarter_suffix(item.group) is None
+                and (
+                    str(item.subject).strip().casefold(),
+                    str(item.group).strip().casefold(),
+                    str(item.teacher).strip().casefold(),
+                ) not in protected
+                and item.start in hour_index
+            )
+
+        baseline_keys = {
+            self._conflict_key(conflict)
+            for conflict in self._scheduler_engine.validate(self._build_schedule(list(activities)))
+        }
+        moves_done = 0
+        validations_left = 600
+        for _round in range(3):
+            progressed = False
+            offenders = []
+            for item in activities:
+                if not movable(item):
+                    continue
+                teacher = str(item.teacher).strip().casefold()
+                if teacher_day_cost(teacher, item.day) > 0:
+                    offenders.append(item)
+            for item in offenders:
+                teacher = str(item.teacher).strip().casefold()
+                group = group_names(item.group)[0]
+                duration = max(int(item.duration or 1), 1)
+                source = (item.day, item.start)
+                my_days = {
+                    other.day for other in activities
+                    if other is not item and teacher in {n.strip().casefold() for n in teacher_names(other.teacher)}
+                }
+                candidates = []
+                for day in my_days | {source[0]}:
+                    for begin in range(0, last_period - duration + 1):
+                        if (day, hour_names[begin]) != source:
+                            candidates.append((day, hour_names[begin]))
+                if not candidates:
+                    continue
+                days_touched = {source[0]} | {day for day, _ in candidates}
+                names = {group}
+                cost_before = {day: teacher_day_cost(teacher, day) for day in days_touched}
+                gaps_before = {day: self._group_gap_slots(activities, names, {day}) for day in days_touched}
+                firsts_before = {day: group_first_start(group, day) for day in days_touched}
+                scored = []
+                for day, start in dict.fromkeys(candidates):
+                    item.day, item.start = day, start
+                    after_cost = teacher_day_cost(teacher, source[0]) + (
+                        teacher_day_cost(teacher, day) if day != source[0] else 0
+                    )
+                    item.day, item.start = source
+                    before_cost = cost_before[source[0]] + (cost_before[day] if day != source[0] else 0)
+                    if after_cost < before_cost:
+                        scored.append((after_cost - before_cost, day, start))
+                def repeats_subject(day: str) -> bool:
+                    return any(
+                        other is not item and other.day == day
+                        and str(other.subject).strip().casefold() == str(item.subject).strip().casefold()
+                        and str(other.group).strip().casefold() == str(item.group).strip().casefold()
+                        for other in activities
+                    )
+
+                scored = [entry for entry in scored if entry[1] == source[0] or not repeats_subject(entry[1])]
+                for _delta, day, start in sorted(scored):
+                    if validations_left <= 0:
+                        return moves_done
+                    item.day, item.start = day, start
+                    group_ok = all(
+                        self._group_gap_slots(activities, names, {d}) <= gaps_before[d]
+                        for d in {source[0], day}
+                    ) and all(
+                        firsts_before[d] is None
+                        or (group_first_start(group, d) is not None and group_first_start(group, d) <= firsts_before[d])
+                        for d in {source[0], day}
+                        if d != source[0] or firsts_before[d] is not None
+                    ) and firsts_before[day] is not None
+                    if group_ok:
+                        validations_left -= 1
+                        conflicts = self._scheduler_engine.validate(self._build_schedule(list(activities)))
+                        if not any(self._conflict_key(c) not in baseline_keys for c in conflicts):
+                            moves_done += 1
+                            progressed = True
+                            break
+                    item.day, item.start = source
+            if not progressed:
+                break
+        # Segon pas: una classe que acaba a l'última franja del dia del seu grup
+        # mentre abans de la primera classe hi ha lloc lliure, s'avança al
+        # principi del dia del grup (p. ex. un GPP a les 20:00 quan a les 15:00
+        # hi ha forat). No pot empitjorar els forats del professor ni del grup.
+        for item in list(activities):
+            if not movable(item) or validations_left <= 0:
+                continue
+            duration = max(int(item.duration or 1), 1)
+            if hour_index[item.start] + duration != last_period:
+                continue
+            teacher = str(item.teacher).strip().casefold()
+            group = group_names(item.group)[0]
+            others = [
+                other for other in activities
+                if other is not item and other.day == item.day and other.start in hour_index
+                and group in group_names(other.group)
+            ]
+            if not others:
+                continue
+            target = min(hour_index[other.start] for other in others) - duration
+            if target < 0 or hour_names[target] == item.start:
+                continue
+            source = (item.day, item.start)
+            cost_before = teacher_day_cost(teacher, item.day)
+            gaps_before = self._group_gap_slots(activities, {group}, {item.day})
+            item.start = hour_names[target]
+            validations_left -= 1
+            conflicts = self._scheduler_engine.validate(self._build_schedule(list(activities)))
+            if (
+                teacher_day_cost(teacher, item.day) <= cost_before
+                and self._group_gap_slots(activities, {group}, {item.day}) <= gaps_before
+                and not any(self._conflict_key(c) not in baseline_keys for c in conflicts)
+            ):
+                moves_done += 1
+            else:
+                item.day, item.start = source
+        return moves_done
 
     def _spread_group_days(self, activities: List[Activity], assignments: List[Dict[str, Any]]) -> None:
         """Les assignatures de cada grup han de quedar repartides entre tots els
@@ -2718,6 +2960,11 @@ class SchedulerUseCases:
             "teacher_max_days_constraints": self._build_teacher_max_days_constraints(
                 self._academic_data_repo.active_teacher_restrictions()
             ),
+            "teacher_max_span_constraints": self._build_teacher_max_span_constraints(
+                self._academic_data_repo.active_teacher_restrictions()
+            ),
+            "teacher_max_span_strict": self._TEACHER_MAX_SPAN_STRICT,
+            "teacher_hard_span_slots": int(self._TEACHER_HARD_SPAN_HOURS * 2),
             "teacher_max_attendance_days_constraints": self._build_teacher_max_days_constraints(
                 self._academic_data_repo.active_teacher_restrictions(), key="max_attendance_days"
             ),

@@ -7,6 +7,7 @@ try:
     from backend.scheduler_engine.constraints.group_min_daily_hours import GroupMinDailyHoursConstraint
     from backend.scheduler_engine.constraints.group_same_subject_day import GroupSameSubjectDayConstraint
     from backend.scheduler_engine.constraints.teacher_max_days import TeacherMaxDaysConstraint
+    from backend.scheduler_engine.constraints.teacher_max_span import TeacherMaxSpanConstraint
     from backend.scheduler_engine.constraints.teacher_max_attendance_days import TeacherMaxAttendanceDaysConstraint
     from backend.scheduler_engine.constraints.teacher_conflict import TeacherConflictConstraint
     from backend.scheduler_engine.constraints.room_conflict import RoomConflictConstraint
@@ -19,6 +20,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from scheduler_engine.constraints.group_min_daily_hours import GroupMinDailyHoursConstraint
     from scheduler_engine.constraints.group_same_subject_day import GroupSameSubjectDayConstraint
     from scheduler_engine.constraints.teacher_max_days import TeacherMaxDaysConstraint
+    from scheduler_engine.constraints.teacher_max_span import TeacherMaxSpanConstraint
     from scheduler_engine.constraints.teacher_max_attendance_days import TeacherMaxAttendanceDaysConstraint
     from scheduler_engine.constraints.teacher_conflict import TeacherConflictConstraint
     from scheduler_engine.constraints.room_conflict import RoomConflictConstraint
@@ -40,6 +42,7 @@ class SchedulerEngine:
             GroupMinDailyHoursConstraint(),
             GroupSameSubjectDayConstraint(),
             TeacherMaxDaysConstraint(),
+            TeacherMaxSpanConstraint(),
             TeacherMaxAttendanceDaysConstraint(),
             TeacherConflictConstraint(),
             RoomConflictConstraint(),
