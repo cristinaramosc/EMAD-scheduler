@@ -1013,6 +1013,14 @@ class LiveScheduleUseCases:
     _FIXED_MEETING_BLOCKS = list(FIXED_MEETING_BLOCKS)  # 1h cadascun
     _FIXED_BLOCK_START = "14:00"
     _MAX_DAILY_BLOCKS = 24  # 12h * 2 blocs de 30 min
+    # Professorat que pot fer jornada partida (pot anar a casa entre matí i tarda):
+    # als altres, els forats del dia s'omplen amb hores de centre/coordinació.
+    _SPLIT_SHIFT_TEACHERS = {"josep", "noelle", "noëlle", "judit", "cristina", "cris"}
+
+    @classmethod
+    def _allows_split_shift(cls, teacher: str) -> bool:
+        tokens = {part.strip(" ,.").casefold() for part in str(teacher or "").split()}
+        return bool(tokens & cls._SPLIT_SHIFT_TEACHERS)
 
     @staticmethod
     def _half_hour_grid() -> tuple[List[str], Dict[str, int]]:
@@ -1138,6 +1146,8 @@ class LiveScheduleUseCases:
             free_by_day[day] = max(0, self._MAX_DAILY_BLOCKS - used_blocks)
             reserved_lunch = lunch_slots(day, activities)
             day_index = day_indices.get(day.casefold())
+            if self._allows_split_shift(teacher):
+                continue  # jornada partida permesa: els seus forats no s'omplen
             for previous, following in zip(activities, activities[1:]):
                 gap_start = hour_index.get(previous.start, -1) + previous.duration
                 gap_end = hour_index.get(following.start, -1)
@@ -1880,8 +1890,8 @@ class LiveScheduleUseCases:
                 "group": activity.group, "teacher": activity.teacher, "duration": activity.duration,
             }
             kind = classify_activity(row)
-            if kind is None:
-                continue
+            if kind is None or kind == "dinar":
+                continue  # el dinar no compta ni com a lectiva ni com a centre
             hours = (activity.duration or 0) / 2
             bucket = {"subject": "classes", "tutoria": "tutoria", "coordination": "coordination"}.get(kind, "centre")
             for name in teacher_names(activity.teacher):
