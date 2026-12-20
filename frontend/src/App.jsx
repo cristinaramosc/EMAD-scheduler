@@ -61,6 +61,7 @@ const TEACHER_SHEET_COLUMNS = [
   { ...keyColumn("coordination_hours", floatColumn), title: "Coordinació (hores)" },
   { ...keyColumn("max_days", textColumn), title: "Màx. dies" },
   { ...keyColumn("max_attendance_days", textColumn), title: "Màx. dies assistència" },
+  { ...keyColumn("split_shift", checkboxColumn), title: "Jornada partida" },
   { ...keyColumn("tutor_of", textColumn), title: "Tutor/a de" },
 ];
 
@@ -3502,6 +3503,7 @@ export default function App() {
         coordination_hours: t.coordination_hours ?? "",
         max_days: t.max_days ?? "",
         max_attendance_days: t.max_attendance_days ?? "",
+        split_shift: t.split_shift === true,
         tutor_of: t.tutor_of || "",
       }),
       create: (row) => apiJson("POST", "/academic-data/teachers", {
@@ -3514,6 +3516,7 @@ export default function App() {
         coordination_hours: row.coordination_hours === "" ? null : Number(row.coordination_hours),
         max_days: row.max_days === "" || row.max_days === null ? 0 : Math.round(Number(row.max_days)),
         max_attendance_days: row.max_attendance_days === "" || row.max_attendance_days === null || row.max_attendance_days === undefined ? 0 : Math.round(Number(row.max_attendance_days)),
+        split_shift: row.split_shift === true,
       }),
       update: (name, row) => apiJson("PATCH", `/academic-data/teachers/${encodeURIComponent(name)}`, {
         active: row.active !== false,
@@ -3525,6 +3528,7 @@ export default function App() {
         // 0 = sense límit: així buidar la casella també esborra el valor desat.
         max_days: row.max_days === "" || row.max_days === null ? 0 : Math.round(Number(row.max_days)),
         max_attendance_days: row.max_attendance_days === "" || row.max_attendance_days === null || row.max_attendance_days === undefined ? 0 : Math.round(Number(row.max_attendance_days)),
+        split_shift: row.split_shift === true,
       }),
       remove: (name) => apiJson("DELETE", `/academic-data/teachers/${encodeURIComponent(name)}`),
     },
@@ -4378,6 +4382,7 @@ export default function App() {
                       <th title="Coordinació setmanal de dimecres (15–16 h). Desmarqueu-la si el professor no hi assisteix.">Coord. setmanal</th>
                       <th>Màx. dies/setmana</th>
                       <th title="Dies que pot venir al centre per qualsevol motiu (classe, coordinació, reunions...). Límit estricte.">Màx. dies assistència</th>
+                      <th title="Pot fer jornada partida (anar a casa entre matí i tarda): no se li omplen els forats amb hores de centre.">Jornada partida</th>
                       <th>Tutor/a de</th>
                       <th>Restriccions</th>
                       <th>Accions</th>
@@ -4537,6 +4542,19 @@ export default function App() {
                           )}
                         </td>
                         <td>
+                          {teacherEdit === t.name ? (
+                            <input
+                              type="checkbox"
+                              checked={teacherEditValues.split_shift === true}
+                              onChange={(event) => setTeacherEditValues({ ...teacherEditValues, split_shift: event.target.checked })}
+                            />
+                          ) : t.split_shift ? (
+                            "Sí"
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                        <td>
                           {t.tutor_of ? t.tutor_of : <span className="muted">—</span>}
                         </td>
                         <td>
@@ -4572,6 +4590,7 @@ export default function App() {
                                   coordination_hours: teacherEditValues.coordination_hours === "" ? null : Number(teacherEditValues.coordination_hours),
                                   max_days: teacherEditValues.max_days === "" ? 0 : Number(teacherEditValues.max_days),
                                   max_attendance_days: teacherEditValues.max_attendance_days === "" || teacherEditValues.max_attendance_days == null ? 0 : Number(teacherEditValues.max_attendance_days),
+                                  split_shift: teacherEditValues.split_shift === true,
                                 };
                                 const res = await updateTeacher(t.name, payload);
                                 if (res.ok) {
@@ -4597,6 +4616,7 @@ export default function App() {
                                   coordination_hours: t.coordination_hours ?? "",
                                   max_days: t.max_days ?? "",
                                   max_attendance_days: t.max_attendance_days ?? "",
+                                  split_shift: t.split_shift === true,
                                 });
                               }}>Edita</button>
                               <button onClick={async () => {
@@ -4701,6 +4721,13 @@ export default function App() {
                         />
                       </td>
                       <td>
+                        <input
+                          type="checkbox"
+                          checked={teacherDraft.split_shift === true}
+                          onChange={(event) => setTeacherDraft({ ...teacherDraft, split_shift: event.target.checked })}
+                        />
+                      </td>
+                      <td>
                         <button onClick={async () => {
                           if (!teacherDraft.name) {
                             alert("El nom del professor és obligatori");
@@ -4716,7 +4743,7 @@ export default function App() {
                           };
                           const res = await createTeacher(payload);
                           if (res.ok) {
-                            setTeacherDraft({ name: "", active: true, dedication_pct: "", dni: "", center_hours: "", coordination_name: "", coordination_hours: "", max_days: "", max_attendance_days: "" });
+                            setTeacherDraft({ name: "", active: true, dedication_pct: "", dni: "", center_hours: "", coordination_name: "", coordination_hours: "", max_days: "", max_attendance_days: "", split_shift: false });
                             await refreshAcademicLists();
                           } else {
                             alert("No s'ha pogut crear el professor.");

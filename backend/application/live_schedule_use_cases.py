@@ -18,6 +18,7 @@ try:
         is_tutoria_subject,
     )
     from backend.services.contract_hours import contract_hours
+    from backend.services.split_shift import split_shift_teacher_names
     from backend.services.coordination_meetings import is_joint_coordination_subject
     from backend.services.schedule_pdf_exporter import classify_activity
 except ModuleNotFoundError:  # pragma: no cover
@@ -34,6 +35,7 @@ except ModuleNotFoundError:  # pragma: no cover
         is_tutoria_subject,
     )
     from services.contract_hours import contract_hours
+    from services.split_shift import split_shift_teacher_names
     from services.coordination_meetings import is_joint_coordination_subject
     from services.schedule_pdf_exporter import classify_activity
 
@@ -1013,14 +1015,15 @@ class LiveScheduleUseCases:
     _FIXED_MEETING_BLOCKS = list(FIXED_MEETING_BLOCKS)  # 1h cadascun
     _FIXED_BLOCK_START = "14:00"
     _MAX_DAILY_BLOCKS = 24  # 12h * 2 blocs de 30 min
-    # Professorat que pot fer jornada partida (pot anar a casa entre matí i tarda):
-    # als altres, els forats del dia s'omplen amb hores de centre/coordinació.
-    _SPLIT_SHIFT_TEACHERS = {"josep", "noelle", "noëlle", "judit", "cristina", "cris"}
-
-    @classmethod
-    def _allows_split_shift(cls, teacher: str) -> bool:
-        tokens = {part.strip(" ,.").casefold() for part in str(teacher or "").split()}
-        return bool(tokens & cls._SPLIT_SHIFT_TEACHERS)
+    def _allows_split_shift(self, teacher: str) -> bool:
+        """Jornada partida (camp de Dades acadèmiques): pot anar a casa entre
+        matí i tarda. Als altres, els forats del dia s'omplen amb hores de
+        centre/coordinació."""
+        if self._academic_data_repo is None:
+            return False
+        return str(teacher or "").strip().casefold() in split_shift_teacher_names(
+            self._academic_data_repo.list_teachers()
+        )
 
     @staticmethod
     def _half_hour_grid() -> tuple[List[str], Dict[str, int]]:

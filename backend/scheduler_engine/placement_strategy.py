@@ -507,6 +507,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
         teachers = {name.casefold() for name in teacher_names(teaching_block.preferred_teacher_id)}
         if not teachers:
             return 0
+        if teachers <= set(context.configuration.get("teacher_split_shift") or ()):
+            return 0  # jornada partida: els forats no es penalitzen
         hour_names = [str(name or "").strip() for name in (context.configuration.get("hour_names") or [])]
         midday_from = hour_names.index("12:00") if "12:00" in hour_names else 8
         midday_to = hour_names.index("15:00") if "15:00" in hour_names else 14
@@ -561,6 +563,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
         teachers = {name.casefold() for name in teacher_names(teaching_block.preferred_teacher_id)}
         if not teachers:
             return 0
+        if teachers <= set(context.configuration.get("teacher_split_shift") or ()):
+            return 0  # jornada partida: matí i tarda el mateix dia és vàlid
 
         candidate_is_afternoon = slot.period >= boundary
         same_half = False

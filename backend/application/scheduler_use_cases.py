@@ -47,8 +47,10 @@ except ModuleNotFoundError:  # pragma: no cover
 
 try:
     from backend.services.coordination_meetings import plan_meetings
+    from backend.services.split_shift import split_shift_teacher_names
 except ModuleNotFoundError:  # pragma: no cover
     from services.coordination_meetings import plan_meetings
+    from services.split_shift import split_shift_teacher_names
 
 from .serializers import serialize_activity, serialize_conflict, serialize_conflicts, serialize_proposal
 
@@ -373,6 +375,7 @@ class SchedulerUseCases:
                 "group_min_daily_hours_constraints": self._build_group_min_daily_hours_constraints(group_restrictions),
                 "teacher_max_days_constraints": self._build_teacher_max_days_constraints(teacher_restrictions),
                 "teacher_max_span_constraints": self._build_teacher_max_span_constraints(teacher_restrictions),
+                "teacher_split_shift": sorted(split_shift_teacher_names(self._academic_data_repo.list_teachers())),
                 "teacher_max_span_strict": self._TEACHER_MAX_SPAN_STRICT,
                 "teacher_hard_span_slots": int(self._TEACHER_HARD_SPAN_HOURS * 2),
                 "teacher_max_long_days": self._TEACHER_MAX_LONG_DAYS,
@@ -1756,13 +1759,14 @@ class SchedulerUseCases:
         self, teacher_restrictions: List[Dict[str, Any]]
     ) -> Dict[str, int]:
         constraints: Dict[str, int] = {}
+        split_shift = split_shift_teacher_names(self._academic_data_repo.list_teachers())
         for teacher in self._academic_data_repo.list_teachers():
             try:
                 pct = float(teacher.get("dedication_pct") or 0)
             except (TypeError, ValueError):
                 continue
             name = str(teacher.get("name") or "").strip().casefold()
-            if name and pct >= self._FULL_TIME_MIN_PCT:
+            if name and name not in split_shift and pct >= self._FULL_TIME_MIN_PCT:
                 constraints[name] = int(self._FULL_TIME_MAX_SPAN_HOURS * 2)
         for restriction in teacher_restrictions:
             raw = restriction.get("max_hours_per_day")
@@ -2966,6 +2970,7 @@ class SchedulerUseCases:
             "teacher_max_span_constraints": self._build_teacher_max_span_constraints(
                 self._academic_data_repo.active_teacher_restrictions()
             ),
+            "teacher_split_shift": sorted(split_shift_teacher_names(self._academic_data_repo.list_teachers())),
             "teacher_max_span_strict": self._TEACHER_MAX_SPAN_STRICT,
             "teacher_hard_span_slots": int(self._TEACHER_HARD_SPAN_HOURS * 2),
             "teacher_max_long_days": self._TEACHER_MAX_LONG_DAYS,

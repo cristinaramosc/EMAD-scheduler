@@ -110,6 +110,7 @@ class TeacherDTO(BaseModel):
     max_attendance_days: Optional[int] = None  # dies al centre per qualsevol motiu
     dedication_pct: Optional[float] = None  # % de jornada (0-100); 0 l'esborra
     dni: Optional[str] = ""
+    split_shift: Optional[bool] = False  # jornada partida: pot anar a casa entre matí i tarda
 
 
 class TeacherUpdateDTO(BaseModel):
@@ -123,6 +124,7 @@ class TeacherUpdateDTO(BaseModel):
     max_attendance_days: Optional[int] = None  # dies al centre per qualsevol motiu
     dedication_pct: Optional[float] = None  # % de jornada (0-100); 0 l'esborra
     dni: Optional[str] = None
+    split_shift: Optional[bool] = None
 
 
 class TeacherRestrictionDTO(BaseModel):
@@ -329,6 +331,7 @@ def create_teacher(payload: TeacherDTO):
         max_attendance_days = _normalized_max_days(record.pop("max_attendance_days", None))
         record["dedication_pct"] = _clean_dedication_pct(record.get("dedication_pct"))
         record["dni"] = _clean_dni(record.get("dni"))
+        record["split_shift"] = bool(record.get("split_shift"))
         repo.create_teacher(record)
         if not active:
             repo.delete_teacher(record["name"])

@@ -53,6 +53,7 @@ TEACHER_COLUMNS = [
     ("unavailable_slots", "Franges no disponibles (franges separades per comes)"),
     ("tutor_of", "Tutor/a de (grups, informatiu: es canvia a Grups)"),
     ("max_attendance_days", "Màxim de dies d'assistència al centre (opcional)"),
+    ("split_shift", "Jornada partida (Sí/No)"),
 ]
 
 GROUP_COLUMNS = [
@@ -257,6 +258,7 @@ def _teacher_rows(repo: AcademicDataRepository) -> List[Dict[str, Any]]:
             "active": _bool_to_text(teacher.get("active", True)),
             "dedication_pct": _format_hours(teacher.get("dedication_pct")),
             "dni": teacher.get("dni", ""),
+            "split_shift": _bool_to_text(teacher.get("split_shift")),
             "center_hours": _format_hours(teacher.get("center_hours")),
             "coordination_name": teacher.get("coordination_name", ""),
             "coordination_hours": _format_hours(teacher.get("coordination_hours")),
@@ -457,6 +459,7 @@ def import_workbook(repo: AcademicDataRepository, file_bytes: bytes) -> Dict[str
             "coordination_hours": _text_to_optional_float(row.get("coordination_hours")),
             "dedication_pct": parse_dedication_pct(row.get("dedication_pct")),
             "dni": str(row.get("dni") or "").strip().upper(),
+            "split_shift": _text_to_bool(row.get("split_shift")),
         })
         teachers_created += 1
         max_days = _text_to_optional_int(row.get("max_days"))
