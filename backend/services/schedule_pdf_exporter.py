@@ -121,6 +121,7 @@ _KIND_STYLE = {
     "claustre": (colors.HexColor("#111111"), colors.white),
     "coordination_fixed": (colors.HexColor("#4D4F4C"), colors.white),
     "coordination": (colors.HexColor("#E0903F"), colors.white),
+    "dinar": (colors.HexColor("#C8C9C5"), _INK),  # gris, no compta com a classe
 }
 _BLOCK_OUTLINE = colors.HexColor("#000A5C")
 _INSET = 1.0            # pt, perfil blanc dins de cada bloc (dos blocs que es toquen: 2 pt)
@@ -193,6 +194,8 @@ def classify_activity(activity: Dict[str, Any]) -> Optional[str]:
     subject = _norm(activity.get("subject"))
     if subject in {"descans"}:
         return None
+    if subject == "dinar":
+        return "dinar"
     if subject in {"reunió", "reunio"} or "claustre" in subject:
         return "claustre"
     if subject in {"hores de centre", "hora de centre"}:
@@ -403,6 +406,8 @@ def _block_texts(sheet_kind: str, kind: str, activity: Dict[str, Any], coordinat
     room = str(activity.get("room") or "").strip()
     if kind == "centre":
         return "", ""
+    if kind == "dinar":
+        return "Dinar", ""
     if kind == "claustre":
         return "Reunions Claustre", ""
     if kind == "coordination_fixed":
