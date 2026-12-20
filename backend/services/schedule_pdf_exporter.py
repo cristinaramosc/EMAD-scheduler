@@ -246,6 +246,7 @@ _HEADER_LINE_GAP = 15 * mm  # entre la línia del curs/nom i la segona línia
 _HEADER_ROW_STEP = 6.5 * mm
 _HEADER_TO_GRID_GAP = 13 * mm
 _TITLE_SIZE = 14
+_INFO_SIZE = 11  # "Curs 26/27" i totes les línies d'informació (mateixa mida)
 
 
 def _draw_page_header(
@@ -273,10 +274,15 @@ def _draw_page_header(
     line_y = top - cap_height
     second_y = line_y - _HEADER_LINE_GAP
 
-    logo_bottom = _draw_logo(c, left, top, top - second_y)
+    # Files d'informació sota la línia del curs: el logo ocupa tota l'alçada
+    # del bloc dret (de la línia del curs fins a la base de l'última fila).
+    contract_for_rows = contract_hours((teacher or {}).get("dedication_pct")) if sheet_kind == "teacher" else None
+    info_rows = 2 if sheet_kind == "group" else (3 if contract_for_rows else 2)
+    last_baseline = second_y + _HEADER_ROW_STEP - (info_rows - 1) * _HEADER_ROW_STEP
+    logo_bottom = _draw_logo(c, left, top, top - min(second_y, last_baseline))
 
     c.setFillColor(_INK)
-    c.setFont(_FONT, 12)
+    c.setFont(_FONT, _INFO_SIZE)
     c.drawString(block_left, line_y, _COURSE_LABEL)
     c.setFont(_FONT_BOLD, _TITLE_SIZE)
     title = f"Aula {display_name}" if sheet_kind == "room" else display_name
@@ -292,16 +298,16 @@ def _draw_page_header(
     y = second_y + _HEADER_ROW_STEP
     if sheet_kind == "group":
         _room, _group, tutor, _notes = _page_metadata("group", display_name, activities, notes)
-        c.setFont(_FONT, 11)
+        c.setFont(_FONT, _INFO_SIZE)
         c.setFillColor(_INK)
         c.drawString(block_left, y, "Tutor/a: ")
-        c.setFont(_FONT_BOLD, 11)
-        c.drawString(block_left + c.stringWidth("Tutor/a: ", _FONT, 11), y, tutor)
+        c.setFont(_FONT_BOLD, _INFO_SIZE)
+        c.drawString(block_left + c.stringWidth("Tutor/a: ", _FONT, _INFO_SIZE), y, tutor)
         y -= _HEADER_ROW_STEP
-        c.setFont(_FONT, 11)
+        c.setFont(_FONT, _INFO_SIZE)
         c.drawString(block_left, y, "Tutoria: ")
-        c.setFont(_FONT_BOLD, 11)
-        c.drawString(block_left + c.stringWidth("Tutoria: ", _FONT, 11), y, "; ".join(tutoria_slots) if tutoria_slots else "—")
+        c.setFont(_FONT_BOLD, _INFO_SIZE)
+        c.drawString(block_left + c.stringWidth("Tutoria: ", _FONT, _INFO_SIZE), y, "; ".join(tutoria_slots) if tutoria_slots else "—")
     elif sheet_kind == "teacher":
         totals = {"lective": 0.0, "coordination": 0.0, "centre": 0.0}
         for activity in activities:
@@ -341,7 +347,7 @@ def _draw_page_header(
             for index, dot in enumerate(dots):
                 _draw_dot(c, text_x - 3.4 * mm - 4 * mm * (len(dots) - 1 - index), y + 1 * mm, dot)
             c.setFillColor(_INK)
-            c.setFont(_FONT, 11)
+            c.setFont(_FONT, _INFO_SIZE)
             c.drawString(text_x, y, text)
             y -= _HEADER_ROW_STEP
 
