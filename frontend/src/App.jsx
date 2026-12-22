@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { DataSheetGrid, textColumn, floatColumn, checkboxColumn, keyColumn } from "react-datasheet-grid";
 import "react-datasheet-grid/dist/style.css";
 import "./App.css";
+import GapReport from "./GapReport.jsx";
 
 const API_URL = (
   import.meta.env.VITE_API_URL?.trim()
@@ -6241,6 +6242,7 @@ export default function App() {
                     ))}
                   </details>
                 ) : null}
+                <GapReport activities={proposal.activities} />
                 {proposal.warnings?.length ? (
                   <div className="proposal-warning-box" id="incidents-panel">
                     <strong>⚠️ Incidències de generació ({proposal.warnings.length})</strong>
