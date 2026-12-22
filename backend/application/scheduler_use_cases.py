@@ -616,6 +616,17 @@ class SchedulerUseCases:
             f"No es compleix: {item.subject} ({item.teacher}, {item.group}) queda enmig del dia."
             for item in mid_day_shared(best_proposal.activities, fol_hour_names)
         ]
+        # Dinar, hores de centre i coordinació: ja a la proposta, no en acceptar.
+        if self._academic_data_repo is not None:
+            try:
+                from backend.services.proposal_hours import with_extra_hours
+            except ModuleNotFoundError:  # pragma: no cover
+                from services.proposal_hours import with_extra_hours
+            best_proposal.activities = with_extra_hours(
+                best_proposal.activities,
+                self._academic_data_repo,
+                self._scheduler_engine.configuration_provider,
+            )
         best_proposal.conflicts = self._scheduler_engine.validate(
             self._build_schedule(list(best_proposal.activities))
         )

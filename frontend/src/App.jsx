@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { DataSheetGrid, textColumn, floatColumn, checkboxColumn, keyColumn } from "react-datasheet-grid";
 import "react-datasheet-grid/dist/style.css";
 import "./App.css";
-import GapReport from "./GapReport.jsx";
 
 const API_URL = (
   import.meta.env.VITE_API_URL?.trim()
@@ -2005,14 +2004,6 @@ export default function App() {
       setGeneratedUnscheduledActivities([]);
       await loadData();
 
-      // El dinar és una regla fixa, no una acció manual: qualsevol professor
-      // amb classe matí i tarda ha de tenir com a mínim 1h lliure entre les
-      // 12h i les 16h. S'assigna automàticament en acceptar l'horari.
-      await assignLunchBreaks({ silent: true });
-      // Igual que el dinar: les hores de centre/coordinació de cada
-      // professor s'apliquen automàticament en acceptar l'horari, no cal
-      // fer-ho a mà cada cop.
-      await assignCenterAndCoordinationHours({ silent: true });
       setSuccessMessage("La proposta s'ha acceptat i ara és l'horari actiu.");
     } catch (err) {
       setError(err.message || "No s'ha pogut acceptar la proposta.");
@@ -6231,7 +6222,7 @@ export default function App() {
                 </div>
                 {proposal.gaps ? (
                   <details>
-                    <summary>Detall dels forats (sense hores de centre)</summary>
+                    <summary>Detall dels forats</summary>
                     {[["Professorat", proposal.gaps.teachers], ["Grups", proposal.gaps.groups]].map(([title, rows]) => (
                       <p key={title}>
                         <strong>{title}: </strong>
@@ -6242,7 +6233,6 @@ export default function App() {
                     ))}
                   </details>
                 ) : null}
-                <GapReport activities={proposal.activities} />
                 {proposal.warnings?.length ? (
                   <div className="proposal-warning-box" id="incidents-panel">
                     <strong>⚠️ Incidències de generació ({proposal.warnings.length})</strong>
