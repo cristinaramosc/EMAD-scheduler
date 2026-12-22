@@ -50,11 +50,13 @@ try:
     from backend.services.split_shift import split_shift_teacher_names
     from backend.services.linked_activities import linked_partners, move_linked
     from backend.services.fol_gpp import attach_fol_to_gpp, detached_fol
+    from backend.services.shared_edges import mid_day_shared, move_shared_to_day_edges
 except ModuleNotFoundError:  # pragma: no cover
     from services.coordination_meetings import plan_meetings
     from services.split_shift import split_shift_teacher_names
     from services.linked_activities import linked_partners, move_linked
     from services.fol_gpp import attach_fol_to_gpp, detached_fol
+    from services.shared_edges import mid_day_shared, move_shared_to_day_edges
 
 from .serializers import serialize_activity, serialize_conflict, serialize_conflicts, serialize_proposal
 
@@ -598,9 +600,21 @@ class SchedulerUseCases:
             },
             self._group_gap_violations,
         )
+        # Compartides GI+GP que han quedat enmig del dia: a principi o a final.
+        move_shared_to_day_edges(
+            best_proposal.activities,
+            fol_hour_names,
+            lambda items: {
+                self._conflict_key(c) for c in self._scheduler_engine.validate(self._build_schedule(list(items)))
+            },
+            self._group_gap_violations,
+        )
         fol_warnings = [
             f"No es compleix: {item.subject} ({item.teacher}, {item.group}) no queda enganxat a cap GPP."
             for item in detached_fol(best_proposal.activities, fol_hour_names)
+        ] + [
+            f"No es compleix: {item.subject} ({item.teacher}, {item.group}) queda enmig del dia."
+            for item in mid_day_shared(best_proposal.activities, fol_hour_names)
         ]
         best_proposal.conflicts = self._scheduler_engine.validate(
             self._build_schedule(list(best_proposal.activities))
@@ -680,7 +694,11 @@ class SchedulerUseCases:
 
         # Amb la configuració completa: si no, la validació d'acceptar ignorava les
         # franges no disponibles, les finestres horàries i els màxims de dies.
-        accepted_schedule = self._build_schedule(list(proposal.activities))
+        shown = self._working_timetable_repo.load_snapshot().current_proposal
+        activities = list(proposal.activities)
+        if shown and shown.get("id") == proposal_id:
+            activities = [Activity(**item) for item in shown["activities"]]
+        accepted_schedule = self._build_schedule(activities)
 
         conflicts = self._scheduler_engine.validate(accepted_schedule)
         # Regles relaxades (assignatura repetida el mateix dia, màxim de dies de

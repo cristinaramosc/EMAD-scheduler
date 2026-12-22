@@ -40,8 +40,9 @@ def generate_proposals(payload: GenerateRequest):
     use_cases = get_scheduler_use_cases()
     try:
         return use_cases.generate_proposals(payload.requirement_ids)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="At least one teaching requirement is required")
+    except ValueError as exc:
+        import traceback; traceback.print_exc()
+        raise HTTPException(status_code=400, detail=str(exc))
     except LookupError:
         raise HTTPException(status_code=404, detail="No teaching requirements were found")
     except RuntimeError:
