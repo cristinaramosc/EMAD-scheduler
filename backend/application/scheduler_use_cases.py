@@ -590,6 +590,31 @@ class SchedulerUseCases:
         # Forats dels professors: només es treballen a la proposta guanyadora (fer-ho
         # a totes les propostes multiplicaria el temps de generació).
         self._reduce_teacher_gaps(best_proposal.activities, assignments)
+        # Segona passada de forats: intercanvis entre classes d'un mateix grup.
+        try:
+            from backend.services.gap_swaps import reduce_gaps_by_swapping, _key
+        except ModuleNotFoundError:  # pragma: no cover
+            from services.gap_swaps import reduce_gaps_by_swapping, _key
+        keep = set(preferred_by_assignment) | {
+            tuple(str(item.get(field) or "").strip().casefold() for field in ("subject", "group", "teacher"))
+            for pair in consecutive_pairs for item in pair
+        }
+        reduce_gaps_by_swapping(
+            best_proposal.activities,
+            self._time_labels.get("hour_names", []),
+            lambda items: {
+                self._conflict_key(c) for c in self._scheduler_engine.validate(self._build_schedule(list(items)))
+            },
+            lambda item: (
+                not item.fixed
+                and _key(item) not in keep
+                and len(group_names(item.group)) == 1
+                and str(item.subject or "").strip().casefold() not in self._NON_SPREADABLE_SUBJECTS
+                and not is_non_class_subject(item.subject)
+                and quarter_suffix(item.subject) is None
+                and quarter_suffix(item.group) is None
+            ),
+        )
         # FOL enganxat al GPP: l'última passada, perquè cap ajust el torni a separar.
         fol_hour_names = self._time_labels.get("hour_names", [])
         attach_fol_to_gpp(
@@ -622,11 +647,12 @@ class SchedulerUseCases:
                 from backend.services.proposal_hours import with_extra_hours
             except ModuleNotFoundError:  # pragma: no cover
                 from services.proposal_hours import with_extra_hours
-            best_proposal.activities = with_extra_hours(
-                best_proposal.activities,
-                self._academic_data_repo,
-                self._scheduler_engine.configuration_provider,
-            )
+            for proposal in proposals:
+                proposal.activities = with_extra_hours(
+                    proposal.activities,
+                    self._academic_data_repo,
+                    self._scheduler_engine.configuration_provider,
+                )
         best_proposal.conflicts = self._scheduler_engine.validate(
             self._build_schedule(list(best_proposal.activities))
         )
