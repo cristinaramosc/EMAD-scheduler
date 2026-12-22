@@ -19,6 +19,7 @@ try:
     )
     from backend.services.contract_hours import contract_hours
     from backend.services.split_shift import split_shift_teacher_names
+    from backend.services.linked_activities import linked_partners, move_linked
     from backend.services.coordination_meetings import is_joint_coordination_subject
     from backend.services.schedule_pdf_exporter import classify_activity
 except ModuleNotFoundError:  # pragma: no cover
@@ -36,6 +37,7 @@ except ModuleNotFoundError:  # pragma: no cover
     )
     from services.contract_hours import contract_hours
     from services.split_shift import split_shift_teacher_names
+    from services.linked_activities import linked_partners, move_linked
     from services.coordination_meetings import is_joint_coordination_subject
     from services.schedule_pdf_exporter import classify_activity
 
@@ -252,6 +254,20 @@ class LiveScheduleUseCases:
             return candidate
         return None
 
+    def _consecutive_pairs(self) -> List[tuple]:
+        """Parelles "Consecutiva amb" de les assignacions actives (buit si no hi ha dades)."""
+        if self._academic_data_repo is None:
+            return []
+        try:
+            from backend.application.scheduler_use_cases import SchedulerUseCases
+        except ModuleNotFoundError:  # pragma: no cover
+            from application.scheduler_use_cases import SchedulerUseCases
+        return SchedulerUseCases._resolve_consecutive_pairs(self._academic_data_repo.active_canonical_assignments())
+
+    def _linked_to(self, activity: Activity) -> List[tuple]:
+        hour_names, _ = self._half_hour_grid()
+        return linked_partners(self._engine.state.all(), activity, hour_names, self._consecutive_pairs())
+
     def move(self, activity_id: int, day: str, start: str) -> Dict[str, Any]:
         self._ensure_active_schedule_from_proposal()
         activity = next((item for item in self._engine.state.all() if item.id == activity_id), None)
@@ -262,18 +278,16 @@ class LiveScheduleUseCases:
                 **self.state(),
             }
 
-        partner = self._quarter_partner(activity)
-        moved = [activity]
-        if partner is not None:
-            moved.append(partner)
+        links = self._linked_to(activity)
+        moved = [activity] + [partner for partner, _offset in links]
 
         baseline_conflicts = self._engine.validate()
         baseline_keys = {self._conflict_key(conflict) for conflict in baseline_conflicts}
 
         previous_positions = {item.id: (item.day, item.start) for item in moved}
-        for item in moved:
-            item.day = day
-            item.start = start
+        activity.day = day
+        activity.start = start
+        move_linked(links, day, start, self._half_hour_grid()[0])
 
         conflicts = self._engine.validate()
         new_conflicts = [
@@ -306,13 +320,13 @@ class LiveScheduleUseCases:
 
         baseline_keys = {self._conflict_key(conflict) for conflict in self._engine.validate()}
         original_positions = {item.id: (item.day, item.start) for item in activities}
-        moved_targets = [target]
-        partner = self._quarter_partner(target)
-        if partner is not None:
-            moved_targets.append(partner)
-        for item in moved_targets:
-            item.day = day
-            item.start = start
+        hour_names, _hour_index = self._half_hour_grid()
+        consecutive_pairs = self._consecutive_pairs()
+        target_links = linked_partners(activities, target, hour_names, consecutive_pairs)
+        locked_ids = {partner.id for partner, _offset in target_links}
+        target.day = day
+        target.start = start
+        move_linked(target_links, day, start, hour_names)
         visited = set()
 
         def conflicts_to_move() -> List[Activity]:
@@ -326,7 +340,10 @@ class LiveScheduleUseCases:
                 for activity_id in (conflict.activities or [])
                 if activity_id != target.id
             }
-            return [item for item in activities if item.id in ids and not getattr(item, "fixed", False)]
+            return [
+                item for item in activities
+                if item.id in ids and item.id not in locked_ids and not getattr(item, "fixed", False)
+            ]
 
         def candidate_starts(item: Activity) -> List[tuple[str, str]]:
             hour_names, hour_index = self._half_hour_grid()
@@ -348,6 +365,11 @@ class LiveScheduleUseCases:
 
             blocker = blockers[0]
             original = (blocker.day, blocker.start)
+            blocker_links = [
+                (partner, offset)
+                for partner, offset in linked_partners(activities, blocker, hour_names, consecutive_pairs)
+                if partner.id != target.id and partner.id not in locked_ids and not getattr(partner, "fixed", False)
+            ]
             for candidate_day, candidate_start in candidate_starts(blocker):
                 if (candidate_day, candidate_start) == original:
                     continue
@@ -357,9 +379,13 @@ class LiveScheduleUseCases:
                 visited.add(state_key)
                 blocker.day = candidate_day
                 blocker.start = candidate_start
+                partners_before = move_linked(blocker_links, candidate_day, candidate_start, hour_names)
                 if search(depth + 1):
                     return True
                 blocker.day, blocker.start = original
+                for partner, _offset in blocker_links:
+                    if partner.id in partners_before:
+                        partner.day, partner.start = partners_before[partner.id]
             return False
 
         if not search():

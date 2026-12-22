@@ -48,9 +48,11 @@ except ModuleNotFoundError:  # pragma: no cover
 try:
     from backend.services.coordination_meetings import plan_meetings
     from backend.services.split_shift import split_shift_teacher_names
+    from backend.services.linked_activities import linked_partners, move_linked
 except ModuleNotFoundError:  # pragma: no cover
     from services.coordination_meetings import plan_meetings
     from services.split_shift import split_shift_teacher_names
+    from services.linked_activities import linked_partners, move_linked
 
 from .serializers import serialize_activity, serialize_conflict, serialize_conflicts, serialize_proposal
 
@@ -723,6 +725,7 @@ class SchedulerUseCases:
         unscheduled_activities = list((proposal.metadata or {}).get("unscheduled_activities", []))
         newly_placed = False
         previous_day = previous_start = None
+        linked_previous: Dict[int, Tuple[str, str]] = {}
 
         if target_activity is None:
             # Not yet on the schedule: it may be one of the "unscheduled"
@@ -754,8 +757,16 @@ class SchedulerUseCases:
         else:
             previous_day = target_activity.day
             previous_start = target_activity.start
+            hour_names = self._time_labels.get("hour_names", [])
+            partners = linked_partners(
+                current_activities,
+                target_activity,
+                hour_names,
+                self._resolve_consecutive_pairs(self._academic_data_repo.active_canonical_assignments()),
+            )
             target_activity.day = day
             target_activity.start = start
+            linked_previous = move_linked(partners, day, start, hour_names)
 
         candidate_schedule = self._build_schedule(current_activities)
         conflicts = self._scheduler_engine.validate(candidate_schedule)
@@ -767,7 +778,9 @@ class SchedulerUseCases:
         ]
 
         if new_conflicts:
-            if self._reflow_activity_list(current_activities, target_activity, day, start, baseline_keys):
+            if self._reflow_activity_list(
+                current_activities, target_activity, day, start, baseline_keys, locked_ids=set(linked_previous)
+            ):
                 conflicts = self._scheduler_engine.validate(self._build_schedule(current_activities))
                 new_conflicts = [
                     conflict
@@ -782,6 +795,9 @@ class SchedulerUseCases:
                 base_activities = [a for a in current_activities if a is not target_activity]
                 target_activity.day = previous_day
                 target_activity.start = previous_start
+                for item in current_activities:
+                    if item.id in linked_previous:
+                        item.day, item.start = linked_previous[item.id]
             else:
                 current_activities.remove(target_activity)
                 base_activities = current_activities
@@ -835,7 +851,9 @@ class SchedulerUseCases:
         day: str,
         start: str,
         baseline_keys: set,
+        locked_ids: Optional[set] = None,
     ) -> bool:
+        locked_ids = set(locked_ids or ())
         original_positions = {item.id: (item.day, item.start) for item in activities}
         target.day = day
         target.start = start
@@ -855,8 +873,12 @@ class SchedulerUseCases:
                 for blocker_id in (conflict.activities or [])
                 if blocker_id != target.id
             }
-            return [item for item in activities if item.id in ids and not getattr(item, "fixed", False)]
+            return [
+                item for item in activities
+                if item.id in ids and item.id not in locked_ids and not getattr(item, "fixed", False)
+            ]
 
+        consecutive_pairs = self._resolve_consecutive_pairs(self._academic_data_repo.active_canonical_assignments())
         target_index = hour_index.get(start, 0)
         preferred_hours = (
             [hour_names[index] for index in range(target_index - 1, -1, -1)]
@@ -876,6 +898,12 @@ class SchedulerUseCases:
                 return False
             blocker = current_blockers[0]
             original = (blocker.day, blocker.start)
+            # Si el bloc té parella (1Q/2Q o "Consecutiva amb"), es mou amb ell.
+            blocker_links = [
+                (partner, offset)
+                for partner, offset in linked_partners(activities, blocker, hour_names, consecutive_pairs)
+                if partner.id != target.id and partner.id not in locked_ids and not getattr(partner, "fixed", False)
+            ]
             for candidate_day, candidate_hour in candidate_positions:
                 if (candidate_day, candidate_hour) == original:
                     continue
@@ -885,9 +913,13 @@ class SchedulerUseCases:
                 visited.add(state_key)
                 blocker.day = candidate_day
                 blocker.start = candidate_hour
+                partners_before = move_linked(blocker_links, candidate_day, candidate_hour, hour_names)
                 if search(depth + 1):
                     return True
                 blocker.day, blocker.start = original
+                for partner, _offset in blocker_links:
+                    if partner.id in partners_before:
+                        partner.day, partner.start = partners_before[partner.id]
             return False
 
         # Les restriccions no canvien durant la cerca: la configuració es
