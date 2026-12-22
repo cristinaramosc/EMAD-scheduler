@@ -49,10 +49,12 @@ try:
     from backend.services.coordination_meetings import plan_meetings
     from backend.services.split_shift import split_shift_teacher_names
     from backend.services.linked_activities import linked_partners, move_linked
+    from backend.services.fol_gpp import attach_fol_to_gpp, detached_fol
 except ModuleNotFoundError:  # pragma: no cover
     from services.coordination_meetings import plan_meetings
     from services.split_shift import split_shift_teacher_names
     from services.linked_activities import linked_partners, move_linked
+    from services.fol_gpp import attach_fol_to_gpp, detached_fol
 
 from .serializers import serialize_activity, serialize_conflict, serialize_conflicts, serialize_proposal
 
@@ -586,6 +588,20 @@ class SchedulerUseCases:
         # Forats dels professors: només es treballen a la proposta guanyadora (fer-ho
         # a totes les propostes multiplicaria el temps de generació).
         self._reduce_teacher_gaps(best_proposal.activities, assignments)
+        # FOL enganxat al GPP: l'última passada, perquè cap ajust el torni a separar.
+        fol_hour_names = self._time_labels.get("hour_names", [])
+        attach_fol_to_gpp(
+            best_proposal.activities,
+            fol_hour_names,
+            lambda items: {
+                self._conflict_key(c) for c in self._scheduler_engine.validate(self._build_schedule(list(items)))
+            },
+            self._group_gap_violations,
+        )
+        fol_warnings = [
+            f"No es compleix: {item.subject} ({item.teacher}, {item.group}) no queda enganxat a cap GPP."
+            for item in detached_fol(best_proposal.activities, fol_hour_names)
+        ]
         best_proposal.conflicts = self._scheduler_engine.validate(
             self._build_schedule(list(best_proposal.activities))
         )
@@ -600,6 +616,7 @@ class SchedulerUseCases:
                 *coordination_warnings,
                 *self._missing_break_warnings(proposal.activities),
             ]
+        best_proposal.warnings = [*best_proposal.warnings, *fol_warnings]
 
         # Unifica "Incidències de generació" i "Sense franja": totes dues
         # han de mostrar exactament les mateixes activitats no col·locades.
