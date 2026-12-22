@@ -4,8 +4,10 @@ from typing import Any, Dict, List
 
 try:
     from backend.scheduler_engine.models import Activity, ScheduleProposal
+    from backend.services.gap_report import gap_report
 except ModuleNotFoundError:  # pragma: no cover
     from scheduler_engine.models import Activity, ScheduleProposal
+    from services.gap_report import gap_report
 
 
 def serialize_activity(activity: Activity) -> Dict[str, Any]:
@@ -49,6 +51,8 @@ def serialize_proposal(proposal: ScheduleProposal | None) -> Dict[str, Any] | No
         "preferred_day_misses": int((proposal.metadata or {}).get("preferred_day_misses") or 0),
         # Límits cedits per poder col·locar-ho tot (dies d'assistència, repartiment en més dies).
         "relaxations": list((proposal.metadata or {}).get("relaxations") or []),
+        # Forats per professor i per grup, per comparar propostes i generadors.
+        "gaps": gap_report(proposal.activities),
     }
 
 

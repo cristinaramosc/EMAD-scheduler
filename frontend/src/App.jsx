@@ -6219,7 +6219,28 @@ export default function App() {
                   <span className="metric-label">Sense franja</span>
                   <strong>{generationStats?.unscheduled_activities_total ?? 0}</strong>
                 </div>
+                <div className="proposal-metric">
+                  <span className="metric-label">Forats professorat</span>
+                  <strong>{proposal.gaps ? `${proposal.gaps.teacher_hours.toLocaleString("ca")} h` : "–"}</strong>
                 </div>
+                <div className="proposal-metric">
+                  <span className="metric-label">Forats grups</span>
+                  <strong>{proposal.gaps ? `${proposal.gaps.group_hours.toLocaleString("ca")} h` : "–"}</strong>
+                </div>
+                </div>
+                {proposal.gaps ? (
+                  <details>
+                    <summary>Detall dels forats (sense hores de centre)</summary>
+                    {[["Professorat", proposal.gaps.teachers], ["Grups", proposal.gaps.groups]].map(([title, rows]) => (
+                      <p key={title}>
+                        <strong>{title}: </strong>
+                        {rows.length
+                          ? rows.map((row) => `${row.name} ${row.hours.toLocaleString("ca")} h`).join(" · ")
+                          : "cap forat"}
+                      </p>
+                    ))}
+                  </details>
+                ) : null}
                 {proposal.warnings?.length ? (
                   <div className="proposal-warning-box" id="incidents-panel">
                     <strong>⚠️ Incidències de generació ({proposal.warnings.length})</strong>
