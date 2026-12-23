@@ -347,7 +347,8 @@ class LiveScheduleUseCases:
 
         def candidate_starts(item: Activity) -> List[tuple[str, str]]:
             hour_names, hour_index = self._half_hour_grid()
-            ordered_days = [day] + [value for value in self._DAY_ORDER if value != day]
+            # Una classe desplaçada per fer lloc no canvia mai de dia.
+            ordered_days = [item.day]
             target_index = hour_index.get(start, 0)
             preferred_indices = list(range(target_index - 1, -1, -1)) + list(range(target_index + 1, len(hour_names)))
             preferred = [hour_names[index] for index in preferred_indices]

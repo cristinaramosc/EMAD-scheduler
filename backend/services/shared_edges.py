@@ -15,7 +15,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from services.fol_gpp import _clusters, _groups, _teacher_gaps, detached_fol
 
 _SHARED = {"gi", "gp"}
-_MAX_COMBINATIONS = 3000
+_MAX_COMBINATIONS = 20000
 
 
 def _span(item, hours):
@@ -130,9 +130,12 @@ def move_shared_to_day_edges(activities, hour_names, conflict_keys, group_gaps) 
                 for order in permutations(range(len(units))):
                     if shared_side:
                         order = (*order, len(units)) if at_end else (len(units), *order)
-                    placed = _layout(all_units, order, first, blocked, last_slot)
-                    if placed is not None:
-                        found.append(placed)
+                    # Un grup amb la compartida pot començar més tard, si cal perquè
+                    # quadri amb l'altre (s'hi prefereix sempre l'inici més aviat).
+                    for begin in range(first, last_slot) if shared_side and at_end else (first,):
+                        placed = _layout(all_units, order, begin, blocked, last_slot)
+                        if placed is not None and placed not in found:
+                            found.append(placed)
                 options.append(found)
             total = 1
             for found in options:
