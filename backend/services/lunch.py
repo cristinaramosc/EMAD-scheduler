@@ -86,6 +86,11 @@ def missing_lunches(activities, hour_names):
     return missing
 
 
+def affected_days(activities, ids):
+    """(professor, dia) de les activitats que l'usuari acaba de moure."""
+    return {(t, a.day) for a in activities if a.id in ids for t in teacher_names(a.teacher)}
+
+
 def lunch_warnings(activities, hour_names):
     return [
         f"No es compleix: {teacher} no té hora de dinar ({day})."
@@ -179,11 +184,14 @@ def _make_room(activities, lunch, hour_names, conflict_keys, baseline, gaps, pai
     return search(0)
 
 
-def ensure_lunches(activities, hour_names, conflict_keys, pairs=()):
+def ensure_lunches(activities, hour_names, conflict_keys, pairs=(), only=None):
     """Modifica la llista `activities` (afegeix el "Dinar" i, si cal, canvia
-    hores dins del dia). Retorna els (professor, dia) que no s'han pogut resoldre."""
+    hores dins del dia). Amb `only` (conjunt de (professor, dia)) no toca ningú més.
+    Retorna tots els (professor, dia) que encara no tenen dinar."""
     hours = {name: index for index, name in enumerate(hour_names)}
     for teacher, day in missing_lunches(activities, hour_names):
+        if only is not None and (teacher, day) not in only:
+            continue
         previous = [a for a in _day_of(activities, teacher, day) if _subject(a) == "dinar"]
         for item in previous:
             activities.remove(item)

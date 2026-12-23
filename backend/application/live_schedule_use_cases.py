@@ -18,7 +18,7 @@ try:
         is_tutoria_subject,
     )
     from backend.services.contract_hours import contract_hours
-    from backend.services.lunch import ensure_lunches
+    from backend.services.lunch import affected_days, ensure_lunches
     from backend.services.split_shift import split_shift_teacher_names
     from backend.services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
     from backend.services.coordination_meetings import is_joint_coordination_subject
@@ -37,7 +37,7 @@ except ModuleNotFoundError:  # pragma: no cover
         is_tutoria_subject,
     )
     from services.contract_hours import contract_hours
-    from services.lunch import ensure_lunches
+    from services.lunch import affected_days, ensure_lunches
     from services.split_shift import split_shift_teacher_names
     from services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
     from services.coordination_meetings import is_joint_coordination_subject
@@ -418,7 +418,8 @@ class LiveScheduleUseCases:
             }
 
         self._persist_active_schedule(clear_proposal=False)
-        missing = self.assign_teacher_lunch_breaks({activity_id, *locked_ids, *(b.id for b in blocking if swapped)})["skipped_no_slot"]
+        missing = self.assign_teacher_lunch_breaks({activity_id, *locked_ids, *(b.id for b in blocking if swapped)}, only_moved=True)["skipped_no_slot"]
+        self._clear_stale_group_breaks()
         return {"ok": True, "missing_lunches": missing, **self.state()}
 
     def add_manual_activity(
@@ -914,7 +915,7 @@ class LiveScheduleUseCases:
     _LUNCH_MORNING_BEFORE = "12:00"
     _LUNCH_AFTERNOON_FROM = "16:00"
 
-    def assign_teacher_lunch_breaks(self, locked_ids=()) -> Dict[str, Any]:
+    def assign_teacher_lunch_breaks(self, locked_ids=(), only_moved=False) -> Dict[str, Any]:
         """Assegura el dinar de qui l'ha de tenir (vegeu `services.lunch`)."""
         self._ensure_active_schedule_from_proposal()
         activities = list(self._engine.state.all())
@@ -933,7 +934,9 @@ class LiveScheduleUseCases:
         for item in locked:
             item.fixed = True
         try:
-            missing = ensure_lunches(activities, hour_names, conflict_keys, self._consecutive_pairs())
+            # Després d'un moviment només es toca el professorat del que s'ha mogut.
+            only = affected_days(activities, set(locked_ids)) if only_moved else None
+            missing = ensure_lunches(activities, hour_names, conflict_keys, self._consecutive_pairs(), only)
         finally:
             for item in locked:
                 item.fixed = False

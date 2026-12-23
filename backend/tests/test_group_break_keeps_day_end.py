@@ -33,3 +33,16 @@ def test_delays_later_classes_only_when_the_day_already_starts_at_eight():
     live = _setup(("8:00", 4), ("10:00", 4), ("12:00", 4))
     assert live.toggle_group_break("2n COM", "Dilluns")["ok"]
     assert _starts(live) == {1: "8:00", 2: "10:30", 3: "12:30"}
+
+
+def test_moving_a_2n_com_class_leaves_gp_as_it_was():
+    live = _setup(("8:00", 4), ("12:00", 4))
+    for index, (start, duration, group) in enumerate(
+        [("10:30", 8, "1r APGI"), ("15:00", 4, "GP")], 10
+    ):
+        live._engine.state.add(Activity(
+            id=index, teacher="Josep", subject=f"S{index}", group=group,
+            room=f"R{index}", day="Dilluns", start=start, duration=duration,
+        ))
+    assert live.move_with_reflow(2, "Dilluns", "12:30")["ok"]
+    assert _starts(live) == {1: "8:00", 2: "12:30", 10: "10:30", 11: "15:00"}

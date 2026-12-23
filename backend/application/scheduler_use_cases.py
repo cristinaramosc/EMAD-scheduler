@@ -51,14 +51,14 @@ try:
     from backend.services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
     from backend.services.fol_gpp import attach_fol_to_gpp, detached_fol
     from backend.services.shared_edges import mid_day_shared, move_shared_to_day_edges
-    from backend.services.lunch import ensure_lunches, lunch_warnings
+    from backend.services.lunch import affected_days, ensure_lunches, lunch_warnings
 except ModuleNotFoundError:  # pragma: no cover
     from services.coordination_meetings import plan_meetings
     from services.split_shift import split_shift_teacher_names
     from services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
     from services.fol_gpp import attach_fol_to_gpp, detached_fol
     from services.shared_edges import mid_day_shared, move_shared_to_day_edges
-    from services.lunch import ensure_lunches, lunch_warnings
+    from services.lunch import affected_days, ensure_lunches, lunch_warnings
 
 from .serializers import serialize_activity, serialize_conflict, serialize_conflicts, serialize_proposal
 
@@ -923,6 +923,7 @@ class SchedulerUseCases:
                 current_activities, hour_names, keys,
                 self._resolve_consecutive_pairs(self._academic_data_repo.active_canonical_assignments())
                 if self._academic_data_repo is not None else (),
+                affected_days(current_activities, moved),
             )
             for item in locked:
                 item.fixed = False

@@ -65,3 +65,11 @@ def test_swap_sends_the_blocking_class_to_the_old_slot():
     items = [target, blocker]
     assert swap_into(items, target, "Dilluns", "17:00", [blocker], HOURS, _keys, set())
     assert (blocker.day, blocker.start) == ("Dilluns", "17:00")
+
+
+def test_after_a_move_other_teachers_are_not_touched():
+    items = [_a(1, "1r APGI", "10:30", 8, teacher="Josep"), _a(2, "GP", "15:00", 4, teacher="Josep"),
+             _a(3, "2n COM", "12:30", 4, teacher="Eli")]
+    missing = ensure_lunches(items, HOURS, _keys, only={("Eli", "Dilluns")})
+    assert missing == [("Josep", "Dilluns")]
+    assert [a.start for a in items] == ["10:30", "15:00", "12:30"]
