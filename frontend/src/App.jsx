@@ -2617,7 +2617,8 @@ export default function App() {
         return false;
       }
 
-      setSuccessMessage("Moviment desat.");
+      const noLunch = (data.missing_lunches || []).map((m) => `${m.teacher} (${m.day})`);
+      setSuccessMessage(noLunch.length ? `Moviment desat. Sense hora de dinar: ${noLunch.join(", ")}.` : "Moviment desat.");
       const nextActivities = (data.activities || data.proposal?.activities || []).map(normalizeTimetableActivity);
 
       if (data.proposal) {

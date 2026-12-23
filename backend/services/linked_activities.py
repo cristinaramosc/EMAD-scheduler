@@ -100,3 +100,35 @@ def move_linked(
             partner.day = day
             partner.start = hour_names[position]
     return previous
+
+
+def swap_into(activities, target, old_day, old_start, blockers, hour_names, conflict_keys, baseline) -> bool:
+    """Intercanvi: les classes que fan nosa van on era la que s'ha mogut,
+    mantenint la posició relativa entre elles. No fa res si crea conflictes."""
+    index = {name: position for position, name in enumerate(hour_names)}
+    if not blockers or old_start not in index or any(b.start not in index for b in blockers):
+        return False
+    first = min(index[b.start] for b in blockers)
+    saved = [(b, b.day, b.start) for b in blockers]
+    for blocker, _day, start in saved:
+        position = index[old_start] + index[start] - first
+        if position + int(blocker.duration) > len(hour_names):
+            break
+        blocker.day, blocker.start = old_day, hour_names[position]
+    else:
+        if not (conflict_keys(activities) - baseline):
+            return True
+    for blocker, day, start in saved:
+        blocker.day, blocker.start = day, start
+    return False
+
+
+def blocked_message(blockers) -> str:
+    """Explica a l'usuari què impedeix el moviment."""
+    if not blockers:
+        return "Aquesta franja no és possible (disponibilitat o restriccions)."
+    names = ", ".join(
+        f"{b.subject} ({b.group or b.teacher})" + (" [fixa]" if getattr(b, "fixed", False) else "")
+        for b in blockers
+    )
+    return f"No es pot recol·locar {names}: ni hi ha lloc el mateix dia ni es pot intercanviar."

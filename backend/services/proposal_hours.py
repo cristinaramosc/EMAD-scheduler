@@ -35,6 +35,6 @@ def with_extra_hours(activities, academic_data_repo, configuration_provider):
         schedule.add(deepcopy(activity))
     engine.load(schedule)
     live = LiveScheduleUseCases(engine, _MemoryRepo(), academic_data_repo)
-    live.assign_teacher_lunch_breaks()
     live.assign_center_and_coordination_hours()
+    live.assign_teacher_lunch_breaks()
     return list(engine.state.all())

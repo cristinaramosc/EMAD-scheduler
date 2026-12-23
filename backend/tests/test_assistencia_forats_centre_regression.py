@@ -107,7 +107,7 @@ def test_centre_hours_leave_exactly_one_hour_for_lunch_without_internal_gaps():
     use_cases = _use_cases(repo)
     classes = [
         _class(1, "Ursula", "1r COM", day="Dijous", start="10:00", duration=4),
-        _class(2, "Ursula", "1r COM", day="Dijous", start="16:00", duration=4),
+        _class(2, "Ursula", "GP", day="Dijous", start="16:00", duration=4),
     ]
     use_cases.load(classes)
     hour_names, hour_index = use_cases._half_hour_grid()
@@ -147,7 +147,7 @@ def test_lunch_is_added_when_afternoon_activity_ends_after_sixteen():
     use_cases = _use_cases(repo)
     use_cases.load([
         _class(1, "Ursula", "1r COM", day="Dijous", start="9:00", duration=2),
-        _class(2, "Ursula", "1r COM", day="Dijous", start="15:30", duration=4),
+        _class(2, "Ursula", "GP", day="Dijous", start="15:30", duration=4),
     ])
 
     result = use_cases.assign_teacher_lunch_breaks()

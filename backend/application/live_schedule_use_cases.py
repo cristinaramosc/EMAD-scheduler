@@ -18,8 +18,9 @@ try:
         is_tutoria_subject,
     )
     from backend.services.contract_hours import contract_hours
+    from backend.services.lunch import ensure_lunches
     from backend.services.split_shift import split_shift_teacher_names
-    from backend.services.linked_activities import linked_partners, move_linked
+    from backend.services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
     from backend.services.coordination_meetings import is_joint_coordination_subject
     from backend.services.schedule_pdf_exporter import classify_activity
 except ModuleNotFoundError:  # pragma: no cover
@@ -36,8 +37,9 @@ except ModuleNotFoundError:  # pragma: no cover
         is_tutoria_subject,
     )
     from services.contract_hours import contract_hours
+    from services.lunch import ensure_lunches
     from services.split_shift import split_shift_teacher_names
-    from services.linked_activities import linked_partners, move_linked
+    from services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
     from services.coordination_meetings import is_joint_coordination_subject
     from services.schedule_pdf_exporter import classify_activity
 
@@ -347,12 +349,11 @@ class LiveScheduleUseCases:
 
         def candidate_starts(item: Activity) -> List[tuple[str, str]]:
             hour_names, hour_index = self._half_hour_grid()
-            # Una classe desplaçada per fer lloc no canvia mai de dia.
-            ordered_days = [item.day]
             target_index = hour_index.get(start, 0)
             preferred_indices = list(range(target_index - 1, -1, -1)) + list(range(target_index + 1, len(hour_names)))
             preferred = [hour_names[index] for index in preferred_indices]
-            return [(candidate_day, candidate_start) for candidate_day in ordered_days for candidate_start in preferred]
+            # Les classes desplaçades per fer lloc no canvien mai de dia.
+            return [(item.day, candidate_start) for candidate_start in preferred + [start]]
 
         def search(depth: int = 0) -> bool:
             blockers = conflicts_to_move()
@@ -389,18 +390,36 @@ class LiveScheduleUseCases:
                         partner.day, partner.start = partners_before[partner.id]
             return False
 
-        if not search():
+        def keys(items):
+            return {self._conflict_key(conflict) for conflict in self._engine.validate()}
+
+        def all_blockers():
+            ids = {
+                i for c in self._engine.validate() if self._conflict_key(c) not in baseline_keys
+                for i in (c.activities or [])
+            }
+            return [a for a in activities if a.id in ids and a.id != target.id and a.id not in locked_ids]
+
+        blocking = all_blockers()
+        swapped = False
+        found = search()
+        if not found and not any(getattr(b, "fixed", False) for b in blocking):
+            swapped = swap_into(
+                activities, target, *original_positions[target.id], blocking, hour_names, keys, baseline_keys
+            )
+        if not found and not swapped:
             for item in activities:
                 item.day, item.start = original_positions[item.id]
             return {
                 "ok": False,
                 "error": "reflow_failed",
-                "detail": "No s'ha trobat cap reordenació viable per alliberar aquesta franja.",
+                "detail": blocked_message(blocking),
                 **self.state(),
             }
 
         self._persist_active_schedule(clear_proposal=False)
-        return {"ok": True, **self.state()}
+        missing = self.assign_teacher_lunch_breaks({activity_id, *locked_ids, *(b.id for b in blocking if swapped)})["skipped_no_slot"]
+        return {"ok": True, "missing_lunches": missing, **self.state()}
 
     def add_manual_activity(
         self,
@@ -927,75 +946,43 @@ class LiveScheduleUseCases:
     _LUNCH_MORNING_BEFORE = "12:00"
     _LUNCH_AFTERNOON_FROM = "16:00"
 
-    def assign_teacher_lunch_breaks(self) -> Dict[str, Any]:
-        """Afegeix una hora de dinar (entre les 12h i les 16h) a cada
-        professor amb activitat abans de les 12h i fins a les 16h o més,
-        si encara no en té cap assignada."""
+    def assign_teacher_lunch_breaks(self, locked_ids=()) -> Dict[str, Any]:
+        """Assegura el dinar de qui l'ha de tenir (vegeu `services.lunch`)."""
         self._ensure_active_schedule_from_proposal()
-        hour_names = []
-        hour = 8 * 60
-        while hour <= 21 * 60:
-            hour_names.append(f"{hour // 60}:{hour % 60:02d}")
-            hour += 30
-        hour_index = {name: index for index, name in enumerate(hour_names)}
-        morning_limit = hour_index.get(self._LUNCH_MORNING_BEFORE)
-        afternoon_start = hour_index.get(self._LUNCH_AFTERNOON_FROM)
-        if morning_limit is None or afternoon_start is None:
-            return {"ok": False, "error": "invalid_time_window", **self.state()}
-
         activities = list(self._engine.state.all())
-        by_teacher_day: Dict[tuple, List[Activity]] = {}
-        for activity in activities:
-            if not activity.teacher or not activity.day or activity.start not in hour_index:
-                continue
-            by_teacher_day.setdefault((activity.teacher, activity.day), []).append(activity)
+        known = {item.id for item in activities}
+        before = {item.id: item.start for item in activities}
+        hour_names, _hour_index = self._half_hour_grid()
 
-        added = []
-        skipped_no_slot = []
-        for (teacher, day), day_activities in by_teacher_day.items():
-            has_morning = any(hour_index[a.start] < morning_limit for a in day_activities)
-            has_afternoon = any(
-                hour_index[a.start] + max(int(a.duration or 1), 1) >= afternoon_start
-                for a in day_activities
-            )
-            already_has_lunch = any(
-                (a.subject or "").strip().casefold() == "dinar"
-                and a.duration == 2
-                and morning_limit <= hour_index[a.start]
-                and hour_index[a.start] + a.duration <= hour_index[self._LUNCH_AFTERNOON_FROM]
-                for a in day_activities
-            )
-            if not (has_morning and has_afternoon) or already_has_lunch:
-                continue
+        def conflict_keys(items):
+            schedule = Schedule()
+            for item in items:
+                schedule.add(item)
+            return {self._conflict_key(c) for c in self._engine.validate(schedule)}
 
-            occupied = set()
-            for activity in day_activities:
-                start_idx = hour_index[activity.start]
-                occupied.update(range(start_idx, start_idx + max(int(activity.duration or 1), 1)))
-
-            placed = False
-            for start in self._LUNCH_WINDOW_STARTS:
-                start_idx = hour_index[start]
-                if any(period in occupied for period in range(start_idx, start_idx + 2)):
-                    continue
-                result = self.add_manual_activity(
-                    subject="Dinar",
-                    day=day,
-                    start=start,
-                    duration=2,
-                    teacher=teacher,
-                )
-                if result.get("ok"):
-                    added.append({"teacher": teacher, "day": day, "start": start})
-                    placed = True
-                    break
-            if not placed:
-                skipped_no_slot.append({"teacher": teacher, "day": day})
+        # La classe que s'acaba de moure a mà no s'ha de tornar a moure.
+        locked = [a for a in activities if a.id in locked_ids and not getattr(a, "fixed", False)]
+        for item in locked:
+            item.fixed = True
+        try:
+            missing = ensure_lunches(activities, hour_names, conflict_keys, self._consecutive_pairs())
+        finally:
+            for item in locked:
+                item.fixed = False
+        current = {item.id for item in activities}
+        for item in list(self._engine.state.all()):
+            if item.id not in current:
+                self._engine.state.remove(item)
+        added = [item for item in activities if item.id not in known]
+        for item in added:
+            self._engine.state.add(item)
+        if added or any(item.start != before.get(item.id, item.start) for item in activities):
+            self._persist_active_schedule(clear_proposal=False)
 
         return {
             "ok": True,
-            "added": added,
-            "skipped_no_slot": skipped_no_slot,
+            "added": [{"teacher": a.teacher, "day": a.day, "start": a.start} for a in added],
+            "skipped_no_slot": [{"teacher": t, "day": d} for t, d in missing],
             **self.state(),
         }
 

@@ -48,15 +48,17 @@ except ModuleNotFoundError:  # pragma: no cover
 try:
     from backend.services.coordination_meetings import plan_meetings
     from backend.services.split_shift import split_shift_teacher_names
-    from backend.services.linked_activities import linked_partners, move_linked
+    from backend.services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
     from backend.services.fol_gpp import attach_fol_to_gpp, detached_fol
     from backend.services.shared_edges import mid_day_shared, move_shared_to_day_edges
+    from backend.services.lunch import ensure_lunches, lunch_warnings
 except ModuleNotFoundError:  # pragma: no cover
     from services.coordination_meetings import plan_meetings
     from services.split_shift import split_shift_teacher_names
-    from services.linked_activities import linked_partners, move_linked
+    from services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
     from services.fol_gpp import attach_fol_to_gpp, detached_fol
     from services.shared_edges import mid_day_shared, move_shared_to_day_edges
+    from services.lunch import ensure_lunches, lunch_warnings
 
 from .serializers import serialize_activity, serialize_conflict, serialize_conflicts, serialize_proposal
 
@@ -666,6 +668,7 @@ class SchedulerUseCases:
                 *(proposal.warnings or []),
                 *coordination_warnings,
                 *self._missing_break_warnings(proposal.activities),
+                *lunch_warnings(proposal.activities, fol_hour_names),
             ]
         best_proposal.warnings = [*best_proposal.warnings, *fol_warnings]
 
@@ -849,7 +852,14 @@ class SchedulerUseCases:
             if self._conflict_key(conflict) not in baseline_keys
         ]
 
+        blocking: List[Activity] = []
+        swapped: List[int] = []
         if new_conflicts:
+            conflict_ids = {i for c in new_conflicts for i in (c.activities or [])}
+            blocking = [
+                a for a in current_activities
+                if a.id in conflict_ids and a is not target_activity and a.id not in linked_previous
+            ]
             if self._reflow_activity_list(
                 current_activities, target_activity, day, start, baseline_keys, locked_ids=set(linked_previous)
             ):
@@ -859,6 +869,21 @@ class SchedulerUseCases:
                     for conflict in conflicts
                     if self._conflict_key(conflict) not in baseline_keys
                 ]
+
+        def keys(items):
+            return {self._conflict_key(c) for c in self._scheduler_engine.validate(self._build_schedule(list(items)))}
+
+        if (
+            new_conflicts and not newly_placed
+            and not any(getattr(b, "fixed", False) for b in blocking)
+            and swap_into(
+                current_activities, target_activity, previous_day, previous_start, blocking,
+                self._time_labels.get("hour_names", []), keys, baseline_keys,
+            )
+        ):
+            conflicts = self._scheduler_engine.validate(self._build_schedule(current_activities))
+            new_conflicts = []
+            swapped = [b.id for b in blocking]
 
         if new_conflicts:
             exclude_pairs = {(day, start)}
@@ -881,10 +906,31 @@ class SchedulerUseCases:
             return {
                 "ok": False,
                 "error": "validation_failed",
-                "conflicts": serialize_conflicts(new_conflicts),
+                "conflicts": [{"message": blocked_message(blocking)}, *serialize_conflicts(new_conflicts)],
                 "suggested_slots": suggestions,
                 "proposal": serialize_proposal(proposal),
             }
+
+        # Dinar: es torna a revisar sense tocar el que s'acaba de moure.
+        hour_names = self._time_labels.get("hour_names", [])
+        warnings = proposal.warnings
+        if "12:00" in hour_names and "16:00" in hour_names:
+            moved = {activity_id, *linked_previous, *swapped}
+            locked = [a for a in current_activities if a.id in moved and not a.fixed]
+            for item in locked:
+                item.fixed = True
+            ensure_lunches(
+                current_activities, hour_names, keys,
+                self._resolve_consecutive_pairs(self._academic_data_repo.active_canonical_assignments())
+                if self._academic_data_repo is not None else (),
+            )
+            for item in locked:
+                item.fixed = False
+            warnings = [
+                w for w in (proposal.warnings or [])
+                if not (isinstance(w, str) and "hora de dinar" in w)
+            ] + lunch_warnings(current_activities, hour_names)
+            conflicts = self._scheduler_engine.validate(self._build_schedule(current_activities))
 
         updated_metadata = dict(proposal.metadata or {})
         if newly_placed:
@@ -897,7 +943,7 @@ class SchedulerUseCases:
             activities=current_activities,
             score=proposal.score,
             conflicts=conflicts,
-            warnings=proposal.warnings,
+            warnings=warnings,
             score_breakdown=getattr(proposal, "score_breakdown", None),
             metadata=updated_metadata,
         )
@@ -956,7 +1002,8 @@ class SchedulerUseCases:
             [hour_names[index] for index in range(target_index - 1, -1, -1)]
             + [hour_names[index] for index in range(target_index + 1, len(hour_names))]
         )
-        candidate_positions = [(candidate_day, candidate_hour) for candidate_day in [day] + [value for value in day_names if value != day] for candidate_hour in preferred_hours]
+        # Les classes desplaçades no canvien mai de dia.
+        candidate_hours = preferred_hours + [start]
 
         deadline = _time.monotonic() + self._REFLOW_SEARCH_TIME_S
 
@@ -976,7 +1023,7 @@ class SchedulerUseCases:
                 for partner, offset in linked_partners(activities, blocker, hour_names, consecutive_pairs)
                 if partner.id != target.id and partner.id not in locked_ids and not getattr(partner, "fixed", False)
             ]
-            for candidate_day, candidate_hour in candidate_positions:
+            for candidate_day, candidate_hour in [(blocker.day, hour) for hour in candidate_hours]:
                 if (candidate_day, candidate_hour) == original:
                     continue
                 state_key = (blocker.id, candidate_day, candidate_hour, depth)
