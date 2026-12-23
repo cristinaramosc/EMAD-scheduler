@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 try:
     from backend.repositories.working_timetable_repository import WorkingTimetableRepository, WorkingTimetableSnapshot
+    from backend.scheduler_engine.engine import SchedulerEngine
     from backend.scheduler_engine.models.activity import Activity
     from backend.scheduler_engine.models.schedule import Schedule
     from backend.repositories.academic_data_repository import AcademicDataRepository
@@ -25,6 +26,7 @@ try:
     from backend.services.schedule_pdf_exporter import classify_activity
 except ModuleNotFoundError:  # pragma: no cover
     from repositories.working_timetable_repository import WorkingTimetableRepository, WorkingTimetableSnapshot
+    from scheduler_engine.engine import SchedulerEngine
     from scheduler_engine.models.activity import Activity
     from scheduler_engine.models.schedule import Schedule
     from repositories.academic_data_repository import AcademicDataRepository
@@ -44,6 +46,19 @@ except ModuleNotFoundError:  # pragma: no cover
     from services.schedule_pdf_exporter import classify_activity
 
 from .serializers import serialize_activity, serialize_conflicts
+
+
+class _MemoryRepo(WorkingTimetableRepository):
+    """Còpia de treball en memòria: no toca res del que hi ha desat."""
+
+    def __init__(self):
+        self.snapshot = WorkingTimetableSnapshot(active_schedule=[], current_proposal=None)
+
+    def load_snapshot(self):
+        return self.snapshot
+
+    def save_snapshot(self, snapshot):
+        self.snapshot = snapshot
 
 
 class LiveScheduleUseCases:
@@ -657,6 +672,28 @@ class LiveScheduleUseCases:
         return {"ok": True, "added": added, "skipped": skipped, **self.state()}
 
     def toggle_group_break(self, group: str, day: str) -> Dict[str, Any]:
+        """Si hi ha una proposta a la vista, el descans s'aplica a la proposta
+        (és el que després es mou i s'accepta); si no, a l'horari actiu."""
+        snapshot = self._working_timetable_repo.load_snapshot()
+        if snapshot.current_proposal is None:
+            return self._toggle_group_break(group, day)
+
+        engine = SchedulerEngine()
+        engine.configuration_provider = self._engine.configuration_provider
+        schedule = Schedule()
+        for item in snapshot.current_proposal.get("activities", []):
+            schedule.add(Activity(**item))
+        engine.load(schedule)
+        view = LiveScheduleUseCases(engine, _MemoryRepo(), self._academic_data_repo)
+        view.scheduler = getattr(self, "scheduler", None)
+        result = view._toggle_group_break(group, day)
+
+        if result.get("ok"):
+            snapshot.current_proposal["activities"] = [serialize_activity(a) for a in engine.state.all()]
+            self._working_timetable_repo.save_snapshot(snapshot)
+        return {**result, **self.state()}
+
+    def _toggle_group_break(self, group: str, day: str) -> Dict[str, Any]:
         """Activa/desactiva un descans de 30 min com a buit de calendari
         (restricció flexible), sense crear cap activitat "Descans".
 
@@ -927,6 +964,9 @@ class LiveScheduleUseCases:
             schedule = Schedule()
             for item in items:
                 schedule.add(item)
+            # validate(schedule) no hi posa les restriccions tot sol.
+            if self._engine.configuration_provider is not None:
+                schedule.configuration = self._engine.configuration_provider()
             return {self._conflict_key(c) for c in self._engine.validate(schedule)}
 
         # La classe que s'acaba de moure a mà no s'ha de tornar a moure.

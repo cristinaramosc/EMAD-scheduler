@@ -68,6 +68,8 @@ class AvailabilityConstraint(Constraint):
                 )
             ):
                 continue  # reunió/coordinació fixa: el seu bloc ja consta com a no disponible
+            if str(activity.subject or "").strip().casefold() == "dinar":
+                continue  # dinar no és feina: es pot fer en una franja no disponible
             day = day_index[activity.day]
             first = hour_index[activity.start]
             length = max(int(activity.duration or 1), 1)

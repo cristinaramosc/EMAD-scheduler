@@ -46,3 +46,19 @@ def test_moving_a_2n_com_class_leaves_gp_as_it_was():
         ))
     assert live.move_with_reflow(2, "Dilluns", "12:30")["ok"]
     assert _starts(live) == {1: "8:00", 2: "12:30", 10: "10:30", 11: "15:00"}
+
+
+def test_break_is_applied_to_the_shown_proposal():
+    live = _setup()
+    repo = live._working_timetable_repo
+    snapshot = repo.load_snapshot()
+    snapshot.current_proposal = {"id": "p", "activities": [
+        dict(id=i, teacher=f"T{i}", subject=f"S{i}", group="2n COM", room=f"R{i}",
+             day="Dilluns", start=start, duration=4)
+        for i, start in ((1, "8:30"), (2, "10:30"), (3, "12:30"))
+    ]}
+    repo.save_snapshot(snapshot)
+    assert live.toggle_group_break("2n COM", "Dilluns")["ok"]
+    shown = repo.load_snapshot().current_proposal["activities"]
+    assert {a["id"]: a["start"] for a in shown} == {1: "8:00", 2: "10:30", 3: "12:30"}
+    assert not live._engine.state.all()

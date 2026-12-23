@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import re
 import time as _time
 import zlib
@@ -772,6 +774,12 @@ class SchedulerUseCases:
 
         if proposal is None:
             raise LookupError("proposal_not_found")
+
+        # La proposta a la vista pot haver canviat (p. ex. amb el botó Descans).
+        if self._working_timetable_repo is not None:
+            shown = self._working_timetable_repo.load_snapshot().current_proposal
+            if shown and shown.get("id") == proposal_id:
+                proposal = replace(proposal, activities=[Activity(**item) for item in shown["activities"]])
 
         current_activities = [
             Activity(
