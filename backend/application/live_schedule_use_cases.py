@@ -812,104 +812,73 @@ class LiveScheduleUseCases:
                 **self.state(),
             }
 
-        insertion_idx = window_start_idx
+        original_starts = {item.id: item.start for item in day_activities}
 
-        # Si el punt d'inserció cau enmig d'una activitat que ja està en
-        # curs (comença abans però la seva durada arriba fins aquí; és el
-        # cas típic d'una parella 1Q/2Q alineada a la mateixa franja),
-        # endarrereix el punt d'inserció fins que aquesta activitat acabi,
-        # perquè el descans mai es col·loqui a sobre d'una classe que ja
-        # hi és. Es repeteix fins que no hi hagi cap solapament, per si
-        # l'endarreriment fa caure el punt dins d'una altra activitat.
-        overlap_found = True
-        while overlap_found:
-            overlap_found = False
-            for item in day_activities:
-                item_idx = hour_index.get(item.start, -1)
-                if item_idx == -1:
-                    continue
-                item_end_idx = item_idx + item.duration
-                if item_idx < insertion_idx < item_end_idx:
-                    insertion_idx = item_end_idx
-                    overlap_found = True
+        def span(item):
+            first = hour_index.get(item.start, -1)
+            return first, first + max(int(getattr(item, "duration", 1) or 1), 1)
 
-        if insertion_idx > window_end_idx or insertion_idx >= len(hour_names):
+        occupied_slots = {slot for item in day_activities for slot in range(*span(item))}
+        baseline_keys = {self._conflict_key(conflict) for conflict in self._engine.validate()}
+        rejected: List[Any] = []
+
+        def try_shift(items, delta) -> bool:
+            """Mou la cadena sencera mitja hora; la desfà si no és possible."""
+            if not items or any(getattr(item, "fixed", False) for item in items):
+                return False
+            if any(span(i)[0] + delta < 0 or span(i)[1] + delta > len(hour_names) for i in items):
+                return False
+            original = [(item, item.start) for item in items]
+            for item in items:
+                item.start = hour_names[span(item)[0] + delta]
+            new_conflicts = [c for c in self._engine.validate() if self._conflict_key(c) not in baseline_keys]
+            if new_conflicts:
+                rejected[:] = new_conflicts
+                for item, start in original:
+                    item.start = start
+                return False
+            return True
+
+        def chain(edge, side):
+            """Classes seguides que acaben (side=1) o comencen (side=0) a `edge`."""
+            found, edges = [], {edge}
+            ordered = sorted(day_activities, key=lambda i: span(i)[side], reverse=side == 1)
+            for item in ordered:
+                if span(item)[side] in edges:
+                    found.append(item)
+                    edges.add(span(item)[1 - side])
+            return found
+
+        def splits_a_class(edge):
+            return any(span(item)[0] < edge < span(item)[1] for item in day_activities)
+
+        # 1) Un forat que ja hi és: no es mou res.
+        insertion_idx = next(
+            (i for i in range(window_start_idx, window_end_idx + 1) if i not in occupied_slots), None
+        )
+        # 2) Avançar mitja hora les classes d'abans: el final del dia no canvia.
+        if insertion_idx is None:
+            for edge in range(max(window_start_idx, day_start_idx + 2), window_end_idx + 2):
+                if not splits_a_class(edge) and try_shift(chain(edge, 1), -1):
+                    insertion_idx = edge - 1
+                    break
+        # 3) Només si no es pot avançar, endarrerir les de després.
+        if insertion_idx is None:
+            for edge in range(window_start_idx, window_end_idx + 1):
+                if not splits_a_class(edge) and try_shift(chain(edge, 0), 1):
+                    insertion_idx = edge
+                    break
+
+        if insertion_idx is None:
             return {
                 "ok": False,
                 "error": "no_free_slot",
-                "detail": "no hi ha cap forat lliure dins la finestra permesa per posar-hi el descans aquell dia",
+                "detail": "no es pot obrir el forat sense moure classes fixes o crear conflictes",
                 "active": False,
-                **self.state(),
+                **self.state(conflicts=rejected),
             }
 
         chosen_start = hour_names[insertion_idx]
-
-        # Desplaça 30 min més tard NOMÉS la cadena d'activitats contigües que
-        # comencin exactament al punt d'inserció (o que quedin ocupant-lo en
-        # cascada). Si aquella franja ja és un forat lliure de manera natural
-        # (per exemple perquè aquell dia hi ha una classe més curta que la
-        # resta i deixa un buit abans del descans), no cal desplaçar res:
-        # el descans s'hi col·loca directament sense tocar la resta del dia.
-        occupied_slots = set()
-        items_at_start_idx: Dict[int, List[Any]] = {}
-        for item in day_activities:
-            idx = hour_index.get(item.start, -1)
-            if idx == -1:
-                continue
-            items_at_start_idx.setdefault(idx, []).append(item)
-            duration = max(int(getattr(item, "duration", 1) or 1), 1)
-            for offset in range(duration):
-                occupied_slots.add(idx + offset)
-
-        to_shift = []
-        cursor = insertion_idx
-        while cursor in occupied_slots:
-            items = items_at_start_idx.get(cursor, [])
-            if not items:
-                break  # franja ocupada per la cua d'una activitat que ja comença abans
-            to_shift.extend(items)
-            cursor = max(
-                hour_index.get(item.start, -1) + max(int(getattr(item, "duration", 1) or 1), 1)
-                for item in items
-            )
-
-        to_shift.sort(key=lambda item: hour_index.get(item.start, -1), reverse=True)
-        original_positions = {item.id: (item.day, item.start) for item in to_shift}
-        baseline_conflicts = self._engine.validate()
-        baseline_keys = {self._conflict_key(conflict) for conflict in baseline_conflicts}
-        for item in to_shift:
-            idx = hour_index.get(item.start, -1)
-            new_idx = idx + 1
-            if new_idx + item.duration > len(hour_names):
-                return {
-                    "ok": False,
-                    "error": "no_free_slot",
-                    "detail": "no es pot obrir el forat: desplaçaria una classe fora de l'horari del dia",
-                    "active": False,
-                    **self.state(),
-                }
-
-        # Mou tota la cadena en memòria i valida el resultat final. Fer-ho com
-        # una sola operació evita que el segon desplaçament sigui rebutjat pel
-        # primer, o que un error deixi la cadena parcialment persistida.
-        for item in to_shift:
-            idx = hour_index.get(item.start, -1)
-            item.start = hour_names[idx + 1]
-
-        new_conflicts = [
-            conflict for conflict in self._engine.validate()
-            if self._conflict_key(conflict) not in baseline_keys
-        ]
-        if new_conflicts:
-            for item in to_shift:
-                item.day, item.start = original_positions[item.id]
-            return {
-                "ok": False,
-                "error": "no_free_slot",
-                "detail": "no es pot obrir el forat: no s'ha pogut desplaçar tota la cadena",
-                "active": False,
-                **self.state(conflicts=new_conflicts),
-            }
 
         chosen_end_idx = insertion_idx + 1
         overlaps_break = any(
@@ -921,9 +890,8 @@ class LiveScheduleUseCases:
             for item in self._engine.state.all()
         )
         if overlaps_break:
-            for item in to_shift:
-                if item.id in original_positions:
-                    item.day, item.start = original_positions[item.id]
+            for item in day_activities:
+                item.start = original_starts[item.id]
             return {
                 "ok": False,
                 "error": "no_free_slot",
