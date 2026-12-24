@@ -91,6 +91,10 @@ _WEIGHT_LATENESS = 1  # per franja de 30 min d'inici tardà, per bloc
 _POLISH_TIME_S = 3.0  # temps màxim de la passada que avança l'hora d'inici
 _IMPROVE_TIME_S = 10.0  # temps màxim per millorar les parelles que han quedat sense complir
 _IMPROVE_STEP_S = 4.0
+try:
+    from backend.services.lunch import AFTERNOON_GROUPS, MORNING_GROUPS
+except ModuleNotFoundError:  # pragma: no cover
+    from services.lunch import AFTERNOON_GROUPS, MORNING_GROUPS
 
 
 def solver_available() -> bool:
@@ -606,6 +610,43 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                             m.AddBoolAnd([variable_i, variable_j]).OnlyEnforceIf(repeated)
                             m.AddBoolOr([variable_i.Not(), variable_j.Not(), repeated])
                             soft_terms.append(repeated)
+
+    # Dinar: qui barreja grups de matí i tarda (o fa 1r COM dimecres a la tarda)
+    # ha de tenir 1 h lliure entre les 12:00 i les 16:00.
+    hour_at = {str(name): position for position, name in enumerate(hour_names)}
+    if "12:00" in hour_at and "16:00" in hour_at:
+        by_teacher_day = defaultdict(list)
+        for i, _k, _j, d, s, dur, v in xs:
+            for t in infos[i]["teachers"]:
+                by_teacher_day[(str(t).casefold(), d)].append((i, s, dur, v))
+        for (t, d), items in by_teacher_day.items():
+            def groups_of(i):
+                return {str(g).casefold() for g in infos[i]["groups"]}
+
+            free = []
+            for w in range(hour_at["12:00"], hour_at["16:00"] - 1):
+                lit = m.NewBoolVar(f"lunch_{t}_{d}_{w}")
+                for _i, s, dur, v in items:
+                    if s < w + 2 and s + dur > w:
+                        m.AddImplication(lit, v.Not())
+                free.append(lit)
+            cases = [
+                ([v for i, s, _du, v in items if groups_of(i) & MORNING_GROUPS and infos[i]["klass"] in ("n", q)],
+                 [v for i, s, _du, v in items if groups_of(i) & AFTERNOON_GROUPS and infos[i]["klass"] in ("n", q)])
+                for q in ("1q", "2q")
+            ]
+            if d < len(day_names_cf) and day_names_cf[d] in ("dimecres", "wednesday"):
+                late = [v for i, s, _du, v in items if "1r com" in groups_of(i) and s >= hour_at.get("14:00", 10**6)]
+                cases.append((late, late))
+            miss = m.NewBoolVar(f"nolunch_{t}_{d}")
+            needed = False
+            for morning, afternoon in cases:
+                for a in morning:
+                    for b in afternoon:
+                        needed = True
+                        m.AddBoolOr([a.Not(), b.Not(), miss, *free])
+            if needed:
+                soft_terms.append(miss)
 
     for terms in cover.values():
         n, q1, q2 = terms["n"], terms["1q"], terms["2q"]

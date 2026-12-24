@@ -215,3 +215,22 @@ def ensure_lunches(activities, hour_names, conflict_keys, pairs=(), only=None):
             activities.remove(lunch)
             activities.extend(previous)
     return missing_lunches(activities, hour_names)
+
+
+def lunch_broken(classes, day_name, hour_names) -> bool:
+    """Per al generador: `classes` són les classes d'un professor en un dia,
+    com a (grups, quadrimestre o None, franja inicial, franja final). Cert si ha
+    de dinar i no li queda cap hora lliure entre les 12:00 i les 16:00."""
+    hours = {name: index for index, name in enumerate(hour_names)}
+    if "12:00" not in hours or "16:00" not in hours:
+        return False
+    first, last = hours["12:00"], hours["16:00"] - 2
+    if any(all(end <= w or start >= w + 2 for _g, _q, start, end in classes) for w in range(first, last + 1)):
+        return False
+    for quarter in ("1q", "2q"):
+        groups = set().union(*(g for g, q, _s, _e in classes if q in (None, quarter)), set())
+        if groups & MORNING_GROUPS and groups & AFTERNOON_GROUPS:
+            return True
+    return day_name.strip().casefold() in _WEDNESDAY and any(
+        "1r com" in g and start >= hours.get("14:00", 10**6) for g, _q, start, _e in classes
+    )

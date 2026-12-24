@@ -20,6 +20,10 @@ from .constraints.group_same_subject_day import (
 )
 from .constraints.teacher_max_attendance_days import get_teacher_max_attendance_days
 from .constraints.teacher_max_days import get_teacher_max_days
+try:
+    from backend.services.lunch import lunch_broken
+except ModuleNotFoundError:  # pragma: no cover
+    from services.lunch import lunch_broken
 from .constraints.teacher_max_span import get_teacher_max_span
 from .subject_utils import is_non_class_subject, is_non_lective_tutoria
 from .models import GenerationContext, ScheduledActivity, TimeSlot
@@ -72,7 +76,17 @@ class GreedyPlacementStrategy(PlacementStrategy):
         current_scheduled_activities: Sequence[ScheduledActivity],
         excluded_days: Optional[set] = None,
     ) -> Optional[ScheduledActivity]:
+        # El dinar del professorat es té en compte en col·locar (pot fer triar un
+        # altre dia); només se cedeix si d'una altra manera la classe no hi cap.
         placement = self._place_strict_then_relaxed(teaching_block, context, current_scheduled_activities, excluded_days)
+        if placement is None:
+            context.configuration["_lunch_relaxed_now"] = True
+            try:
+                placement = self._place_strict_then_relaxed(
+                    teaching_block, context, current_scheduled_activities, excluded_days
+                )
+            finally:
+                context.configuration["_lunch_relaxed_now"] = False
         return placement
 
     def _place_strict_then_relaxed(self, teaching_block, context, current_scheduled_activities, excluded_days):
@@ -205,6 +219,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 if self._teacher_max_days_conflict_exists(teaching_block, slot, all_activities, context):
                     continue
                 if self._teacher_span_conflict_exists(teaching_block, slot, all_activities, context):
+                    continue
+                if self._teacher_lunch_conflict_exists(teaching_block, slot, all_activities, context):
                     continue
 
                 if self._room_conflict_exists(teaching_block, slot, day_activities, context):
@@ -836,6 +852,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
                     continue
                 if self._teacher_span_conflict_exists(teaching_block, slot, all_activities, context):
                     continue
+                if self._teacher_lunch_conflict_exists(teaching_block, slot, all_activities, context):
+                    continue
                 if self._room_conflict_exists(teaching_block, slot, all_activities, context):
                     continue
 
@@ -1084,6 +1102,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
                 continue
             if self._teacher_span_conflict_exists(teaching_block, slot, all_activities, context):
                 continue
+            if self._teacher_lunch_conflict_exists(teaching_block, slot, all_activities, context):
+                continue
             if self._room_conflict_exists(teaching_block, slot, all_activities, context):
                 continue
 
@@ -1176,6 +1196,8 @@ class GreedyPlacementStrategy(PlacementStrategy):
         if self._teacher_max_days_conflict_exists(teaching_block, slot, all_activities, context):
             return None
         if self._teacher_span_conflict_exists(teaching_block, slot, all_activities, context):
+            return None
+        if self._teacher_lunch_conflict_exists(teaching_block, slot, all_activities, context):
             return None
         if self._room_conflict_exists(teaching_block, slot, day_activities, context):
             return None
@@ -1683,6 +1705,43 @@ class GreedyPlacementStrategy(PlacementStrategy):
         context: GenerationContext,
     ) -> int:
         return self._teacher_span_info(teaching_block, day, start_period, activities, context)[0]
+
+    def _teacher_lunch_conflict_exists(self, teaching_block, start_slot, activities, context) -> bool:
+        config = context.configuration or {}
+        day_names, hour_names = config.get("day_names") or [], config.get("hour_names") or []
+        metadata = teaching_block.metadata or {}
+        if (
+            config.get("_lunch_relaxed_now") or teaching_block.fixed
+            or start_slot.day >= len(day_names) or not hour_names
+        ):
+            return False
+
+        def entry(meta, group, start, length):
+            quarter = _parent_and_quarter(group, meta.get("subject"))[1]
+            groups = {name.casefold() for name in group_names(group)}
+            return groups, quarter if quarter in ("1q", "2q") else None, start, start + length
+
+        new = entry(
+            metadata, metadata.get("group_id") or metadata.get("group"),
+            start_slot.period, teaching_block.duration_blocks or 1,
+        )
+        teachers = teacher_names(metadata.get("teacher") or teaching_block.preferred_teacher_id)
+        for teacher in teachers:
+            classes = [new]
+            for activity in activities:
+                meta = activity.teaching_block.metadata or {}
+                if (
+                    activity.day != start_slot.day or self._is_synthetic_activity(activity)
+                    or teacher.casefold() not in {n.casefold() for n in teacher_names(activity.teacher_id)}
+                ):
+                    continue
+                classes.append(entry(
+                    meta, activity.group_id or meta.get("group_id") or meta.get("group"),
+                    activity.start_timeslot.period, activity.duration,
+                ))
+            if lunch_broken(classes, day_names[start_slot.day], hour_names):
+                return True
+        return False
 
     def _teacher_span_conflict_exists(
         self,

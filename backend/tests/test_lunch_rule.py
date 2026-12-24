@@ -73,3 +73,13 @@ def test_after_a_move_other_teachers_are_not_touched():
     missing = ensure_lunches(items, HOURS, _keys, only={("Eli", "Dilluns")})
     assert missing == [("Josep", "Dilluns")]
     assert [a.start for a in items] == ["10:30", "15:00", "12:30"]
+
+
+def test_generator_knows_when_a_day_leaves_no_lunch():
+    from backend.services.lunch import lunch_broken
+
+    morning = ({"2n com"}, None, 1, 12)      # 8:30-14:00
+    wednesday = ({"1r com"}, None, 16, 20)   # 16:00-18:00
+    assert lunch_broken([morning, wednesday, ({"pfi"}, None, 12, 16)], "Dimecres", HOURS)
+    assert not lunch_broken([wednesday, ({"2n com"}, None, 1, 8)], "Dimecres", HOURS)
+    assert not lunch_broken([morning, ({"pfi"}, None, 12, 16)], "Dilluns", HOURS)
