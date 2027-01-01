@@ -730,6 +730,78 @@ class SchedulerUseCases:
             "coordination_meetings": meeting_report,
         }
 
+    def _clear_stale_group_break_restrictions(self, activities: List[Activity]) -> None:
+        """Remove saved group breaks that are now covered by a class.
+
+        This also handles combined groups: a GP break is stale if a GI, GP
+        activity occupies the same slot.
+        """
+        academic_repo = getattr(self, "_academic_data_repo", None)
+        if academic_repo is None:
+            return
+
+        hour_names = getattr(self, "_time_labels", {}).get("hour_names", [])
+        day_names = getattr(self, "_time_labels", {}).get("day_names", [])
+        hour_minutes = {
+            str(name).strip().casefold(): minutes
+            for name in hour_names
+            if (minutes := self._parse_time_to_minutes(str(name), hour_names)) is not None
+        }
+        day_keys = {str(name).strip().casefold() for name in day_names}
+
+        for restriction in academic_repo.list_group_restrictions():
+            break_slots = list(restriction.get("break_slots") or [])
+            if not break_slots:
+                continue
+
+            restriction_groups = set(group_names(restriction.get("group") or ""))
+            if not restriction_groups:
+                restriction_groups = {(restriction.get("group") or "").strip().casefold()}
+
+            kept_slots: List[str] = []
+            stale_days: List[str] = []
+            for slot in break_slots:
+                slot_text = str(slot).strip()
+                day_label, _, start_label = slot_text.rpartition(" ")
+                day_key = day_label.strip().casefold()
+                break_start = hour_minutes.get(start_label.strip().casefold())
+                if day_key not in day_keys or break_start is None:
+                    kept_slots.append(slot_text)
+                    continue
+
+                overlap = False
+                for activity in activities:
+                    if is_non_class_subject(activity.subject):
+                        continue
+                    if str(activity.day).strip().casefold() != day_key:
+                        continue
+                    activity_groups = set(group_names(activity.group))
+                    if not (restriction_groups & activity_groups):
+                        continue
+                    activity_start = hour_minutes.get(str(activity.start).strip().casefold())
+                    if activity_start is None:
+                        continue
+                    activity_end = activity_start + max(int(activity.duration or 1), 1) * 30
+                    if activity_start < break_start + 30 and break_start < activity_end:
+                        overlap = True
+                        break
+
+                if overlap:
+                    stale_days.append(day_label)
+                else:
+                    kept_slots.append(slot_text)
+
+            if len(kept_slots) == len(break_slots):
+                continue
+
+            updated = dict(restriction)
+            updated["break_slots"] = kept_slots
+            updated["break_days"] = [
+                day for day in (restriction.get("break_days") or [])
+                if not any(str(day).strip().casefold() == stale.casefold() for stale in stale_days)
+            ]
+            academic_repo.upsert_group_restriction(updated)
+
     def accept_proposal(self, proposal_id: str) -> Dict[str, Any]:
         proposal = self._proposal_store.get(proposal_id)
         if proposal is None:
@@ -749,6 +821,7 @@ class SchedulerUseCases:
         activities = list(proposal.activities)
         if shown and shown.get("id") == proposal_id:
             activities = [Activity(**item) for item in shown["activities"]]
+        self._clear_stale_group_break_restrictions(activities)
         accepted_schedule = self._build_schedule(activities)
 
         conflicts = self._scheduler_engine.validate(accepted_schedule)
@@ -2242,6 +2315,23 @@ class SchedulerUseCases:
 
         pairs: List[tuple] = []
         seen_pairs: set = set()
+        # Regla curricular específica: FOL UF3 de GP ha de quedar enganxada
+        # a una sessió GPP del mateix grup, independentment del professor.
+        for assignment in assignments:
+            group = str(assignment.get("group") or "").strip()
+            subject = str(assignment.get("subject") or "").strip()
+            if group.casefold() != "gp" or subject.casefold() != "fol uf3":
+                continue
+            partners = by_group_subject.get((group, "GPP"), [])
+            if not partners:
+                continue
+            partner = partners[-1]
+            pair_id = frozenset({id(assignment), id(partner)})
+            if pair_id in seen_pairs:
+                continue
+            seen_pairs.add(pair_id)
+            pairs.append((assignment, partner))
+
         for assignment in assignments:
             partner_reference = (assignment.get("consecutive_group") or "").strip()
             if not partner_reference:

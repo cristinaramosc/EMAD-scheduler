@@ -1831,6 +1831,25 @@ export default function App() {
       let job = await response.json();
       while (response.ok && job.state === "running") {
         setOptimizeJob(job);
+        if (job.result?.best_proposal) {
+          const initialProposal = job.result.best_proposal;
+          setProposal(initialProposal);
+          setProposals(job.result.proposals || [initialProposal]);
+          setSelectedProposalId(initialProposal.id);
+          setGenerationStats(job.result.statistics || null);
+          setGeneratedUnscheduledActivities(job.result.unscheduled_activities || []);
+          setActivities((initialProposal.activities || []).map((activity) => ({
+            ...normalizeTimetableActivity(activity),
+            id: activity.id,
+            subject: activity.subject,
+            teacher: activity.teacher,
+            group: activity.group,
+            room: activity.room,
+            day: normalizeTimetableActivity(activity).day,
+            start: normalizeTimetableActivity(activity).start,
+          })));
+          setConflicts(initialProposal.conflicts || []);
+        }
         await new Promise((resolve) => setTimeout(resolve, 3000));
         response = await fetch(`${API_URL}/scheduler/optimize/status`);
         job = await response.json();

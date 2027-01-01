@@ -50,6 +50,15 @@ def _progress(value, message):
 def _run(use_cases):
     try:
         result = use_cases.generate_proposals([])
+        # Mostra la proposta inicial sense esperar les fases llargues de l'optimitzador.
+        # Això permet a la interfície presentar un calendari usable mentre continua
+        # millorant-lo en segon pla.
+        if result.get("best_proposal"):
+            _JOB.update(
+                progress=0.15,
+                message="Proposta inicial disponible · optimitzant",
+                result=result,
+            )
         if result.get("best_proposal"):
             try:
                 result = _optimize(use_cases, result)

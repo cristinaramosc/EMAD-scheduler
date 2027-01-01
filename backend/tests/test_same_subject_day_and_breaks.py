@@ -548,6 +548,33 @@ def test_accepting_proposal_does_not_save_its_automatic_group_breaks():
     assert restriction["break_slots"] == []
 
 
+def test_accepting_clears_a_stale_combined_group_break():
+    academic_repo = AcademicDataRepository()
+    academic_repo.upsert_group_restriction({
+        "group": "GP",
+        "break_days": ["Divendres"],
+        "break_slots": ["Divendres 17:00"],
+    })
+
+    uc = SchedulerUseCases.__new__(SchedulerUseCases)
+    uc._academic_data_repo = academic_repo
+    uc._time_labels = {
+        "day_names": ["Dilluns", "Dimarts", "Dimecres", "Dijous", "Divendres"],
+        "hour_names": [f"{hour}:{minute:02d}" for hour in range(8, 22) for minute in (0, 30)],
+    }
+
+    uc._clear_stale_group_break_restrictions([
+        _act(1, "Foto UF3", "17:00", group="GI, GP", day="Divendres", teacher="Noëlle", duration=4),
+    ])
+
+    restriction = next(
+        item for item in academic_repo.list_group_restrictions()
+        if item["group"] == "GP"
+    )
+    assert restriction["break_days"] == []
+    assert restriction["break_slots"] == []
+
+
 def test_final_proposal_repair_moves_shared_gi_gp_class_to_a_day_edge():
     from backend.scheduler_engine.generator import SchedulerGenerator
     from backend.scheduler_engine.models import GenerationContext, SchoolCalendar
