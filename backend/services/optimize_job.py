@@ -1,6 +1,7 @@
 """Genera la proposta i l'optimitza en segon pla (una sola feina alhora)."""
 import json
 import threading
+import time
 import traceback
 import uuid
 from dataclasses import replace
@@ -22,7 +23,10 @@ _JOB = {"state": "idle", "progress": 0.0, "message": "", "result": None}
 
 
 def status():
-    return dict(_JOB)
+    job = dict(_JOB)
+    started = job.pop("started", None)
+    job["elapsed"] = int(time.time() - started) if started else 0
+    return job
 
 
 def stop():
@@ -34,7 +38,7 @@ def start(use_cases):
     with _LOCK:
         if _JOB["state"] != "running":
             _STOP.clear()
-            _JOB.update(state="running", progress=0.0, message="Generant el punt de partida", result=None)
+            _JOB.update(state="running", progress=0.0, message="Generant el punt de partida", result=None, started=time.time())
             threading.Thread(target=_run, args=(use_cases,), daemon=True).start()
     return status()
 

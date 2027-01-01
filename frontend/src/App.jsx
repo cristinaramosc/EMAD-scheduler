@@ -5892,6 +5892,7 @@ export default function App() {
       {isGenerating && (
         <div className="notice">
           {optimizeJob?.message || "Generant proposta"}… {Math.round((optimizeJob?.progress || 0) * 100)} %
+          {" · temps: "}{Math.floor((optimizeJob?.elapsed || 0) / 60)}:{String((optimizeJob?.elapsed || 0) % 60).padStart(2, "0")} min
           <progress value={optimizeJob?.progress || 0} max="1" style={{ width: "100%" }} />
           <button type="button" onClick={() => fetch(`${API_URL}/scheduler/optimize/stop`, { method: "POST" })}>
             Atura i fes servir el millor
