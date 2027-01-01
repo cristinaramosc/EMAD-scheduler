@@ -1,0 +1,26 @@
+{
+  "minuts": 15,
+  "pes_espera_quadrimestre": 5001,
+  "minim_hores_preferent": {"1r COM": 4},
+  "coordinacio_per_quadrimestre": [{"professor": "Sònia", "hores": 1.5}],
+  "fixos_ignorats": {"professors": [], "assignatures_amb": [], "excepte": []},
+  "bloquejos_extra": [{"professor": "Bet", "dia": "Dijous", "des_de": "15:00"}],
+  "hores_centre_fins": {"Jordi": "14:00"},
+  "sense_hores_centre_parcials": ["Sònia"],
+  "dia_fix": [{"assignatura": "Coordinació 1Q", "dia": "Divendres"}, {"assignatura": "Coordinació 2Q", "dia": "Dimecres"}],
+  "partida_obligatoria": [{"grup": "1r COM", "dia": "Dimecres", "fins": "14:00", "des_de": "16:00"}],
+  "grups_cada_dia": ["1r COM"],
+  "grups_pati": ["PFI", "1r APGI", "2n APGI", "1r COM", "2n COM"],
+  "pati_cada_dia": ["PFI"],
+  "pati_despres_segona": ["PFI"],
+  "consecutives_obligatories": [["Projecte Integrat", "GP"]],
+  "minim_reduit": {"grup": "GP", "quadrimestre": "1q", "quan_hi_ha": "Ll. Tec. Audio UF3", "hores": 2.5},
+  "ultima_hora": [{"assignatura": "Ll. Tec. Audio UF3", "grups": ["GI", "GP"]}],
+  "dia_preferit_ignorat": [["Projecte Integrat", "GP"]],
+  "parelles_quadrimestre": [
+    ["1r APGI", "Multimèdia UF1", "Metodologia"], ["1r APGI", "Foto", "Anglès UF1"], ["2n APGI", "Foto", "ANG UF1"],
+    ["2n APGI", "Mitjans informàtics", "Packaging"], ["2n COM", "Espais", "Impressió"], ["2n COM", "ANG UF2", "Volum UF1"],
+    ["Comú", "Proj UF1", "Art Experience"], ["GI", "Projectes UF4", "Ll. disp"], ["GI", "Ll. Tec. Audio", "Ll. Tec. Audio"],
+    ["GP", "Projectes UF4", "Ll. disp"]
+  ]
+}

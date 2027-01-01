@@ -34,22 +34,16 @@ class RoomConflictConstraint(Constraint):
                     activity.day,
                     slot,
                 )
-                previous = occupied.get(key)
-                if previous is None:
-                    occupied[key] = activity
-                    continue
+                bucket = occupied.setdefault(key, [])
+                quarter = quarter_suffix(activity.subject) or quarter_suffix(activity.group)
+                previous = next((
+                    other for other in bucket
+                    if quarter is None
+                    or (quarter_suffix(other.subject) or quarter_suffix(other.group)) in (None, quarter)
+                ), None)
+                bucket.append(activity)
 
-                activity_quarter = quarter_suffix(getattr(activity, "subject", None)) or quarter_suffix(
-                    getattr(activity, "group", None)
-                )
-                previous_quarter = quarter_suffix(getattr(previous, "subject", None)) or quarter_suffix(
-                    getattr(previous, "group", None)
-                )
-                if (
-                    activity_quarter is not None
-                    and previous_quarter is not None
-                    and activity_quarter != previous_quarter
-                ):
+                if previous is None:
                     continue
 
                 activities = [previous.id, activity.id]

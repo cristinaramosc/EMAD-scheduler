@@ -6,9 +6,11 @@ from pydantic import BaseModel
 if __package__ and __package__.startswith("backend"):
     from backend.dependencies import get_proposal_store, get_scheduler_use_cases, get_live_schedule_use_cases
     from backend.schemas.scheduler import MoveDTO, SwapDTO
+    from backend.services import optimize_job
 else:  # pragma: no cover
     from dependencies import get_proposal_store, get_scheduler_use_cases, get_live_schedule_use_cases
     from schemas.scheduler import MoveDTO, SwapDTO
+    from services import optimize_job
 
 router = APIRouter(prefix="/scheduler", tags=["Scheduler"])
 proposal_store = get_proposal_store()
@@ -52,6 +54,21 @@ def generate_proposals(payload: GenerateRequest):
 
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Scheduling generation failed: {exc}") from exc
+
+
+@router.post("/optimize")
+def start_optimized_generation():
+    return optimize_job.start(get_scheduler_use_cases())
+
+
+@router.get("/optimize/status")
+def optimized_generation_status():
+    return optimize_job.status()
+
+
+@router.post("/optimize/stop")
+def stop_optimized_generation():
+    return optimize_job.stop()
 
 
 @router.post("/proposal/{proposal_id}/accept")

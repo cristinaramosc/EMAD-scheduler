@@ -738,6 +738,7 @@ export default function App() {
   const [entitySheetOriginal, setEntitySheetOriginal] = useState({ teachers: [], groups: [], rooms: [], coordination: [] });
   const [isSavingEntitySheet, setIsSavingEntitySheet] = useState({ teachers: false, groups: false, rooms: false, coordination: false });
   const [isGenerating, setIsGenerating] = useState(false);
+  const [optimizeJob, setOptimizeJob] = useState(null);
   const [isExportingTemplates, setIsExportingTemplates] = useState(false);
   const [isImportingWorkbook, setIsImportingWorkbook] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -1826,21 +1827,19 @@ export default function App() {
     setSuccessMessage("");
 
     try {
-      const response = await fetch(`${API_URL}/scheduler/generate`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          requirement_ids: [],
-        }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "No s'ha pogut generar la proposta.");
+      let response = await fetch(`${API_URL}/scheduler/optimize`, { method: "POST" });
+      let job = await response.json();
+      while (response.ok && job.state === "running") {
+        setOptimizeJob(job);
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        response = await fetch(`${API_URL}/scheduler/optimize/status`);
+        job = await response.json();
       }
+
+      if (!response.ok || job.state !== "done") {
+        throw new Error(job.detail || job.message || "No s'ha pogut generar la proposta.");
+      }
+      const data = job.result;
 
       setProposal(data.best_proposal || null);
       setProposals(data.proposals || []);
@@ -1867,6 +1866,7 @@ export default function App() {
       setError(err.message || "No s'ha pogut generar la proposta.");
     } finally {
       setIsGenerating(false);
+      setOptimizeJob(null);
     }
   }
 
@@ -5889,7 +5889,15 @@ export default function App() {
           </div>
         </section>
       )}
-      {isGenerating && <div className="notice">Generant proposta…</div>}
+      {isGenerating && (
+        <div className="notice">
+          {optimizeJob?.message || "Generant proposta"}… {Math.round((optimizeJob?.progress || 0) * 100)} %
+          <progress value={optimizeJob?.progress || 0} max="1" style={{ width: "100%" }} />
+          <button type="button" onClick={() => fetch(`${API_URL}/scheduler/optimize/stop`, { method: "POST" })}>
+            Atura i fes servir el millor
+          </button>
+        </div>
+      )}
 
       {currentScreen === "timetable" && (
       <section className="scheduler-layout">

@@ -33,10 +33,9 @@ class TeacherConflictConstraint(Constraint):
                 conflict_found = None
                 for teacher in activity_teachers:
                     key = (teacher, activity.day, slot)
-                    previous = occupied.get(key)
-                    if previous is None:
-                        continue
-                    if previous.id != activity.id:
+                    for previous in occupied.get(key, ()):
+                        if previous.id == activity.id:
+                            continue
                         if is_support_pair(
                             support_pairs,
                             (str(previous.subject or "").strip().casefold(), str(previous.group or "").strip().casefold(), str(previous.teacher or "").strip().casefold()),
@@ -60,6 +59,9 @@ class TeacherConflictConstraint(Constraint):
                         ):
                             continue
                         conflict_found = previous
+                        break
+
+                    if conflict_found is not None:
                         break
 
                 if conflict_found is not None:
@@ -86,7 +88,7 @@ class TeacherConflictConstraint(Constraint):
                     continue
 
                 for teacher in activity_teachers:
-                    occupied[(teacher, activity.day, slot)] = activity
+                    occupied.setdefault((teacher, activity.day, slot), []).append(activity)
 
         return conflicts
 

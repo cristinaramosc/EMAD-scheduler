@@ -48,7 +48,7 @@ def is_non_lective_tutoria(subject: Optional[str], group: Optional[str]) -> bool
 
 #: Paraules d'activitats del professor que NO són classes amb alumnes: no
 #: compten com a "dia de classe" per al màxim de dies d'un professor.
-_NON_CLASS_TOKENS = {"coordinació", "coordinacio", "reunió", "reunio", "claustre", "descans"}
+_NON_CLASS_TOKENS = {"coordinació", "coordinacio", "reunió", "reunio", "claustre", "descans", "dinar"}
 
 
 # Reunió de claustre i coordinació fixes de cada setmana (1 h cadascuna). És la

@@ -51,6 +51,7 @@ try:
     from backend.services.coordination_meetings import plan_meetings
     from backend.services.split_shift import split_shift_teacher_names
     from backend.services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
+    from backend.services.centre_hours import make_way
     from backend.services.fol_gpp import attach_fol_to_gpp, detached_fol
     from backend.services.shared_edges import mid_day_shared, move_shared_to_day_edges
     from backend.services.lunch import affected_days, ensure_lunches, lunch_warnings
@@ -58,6 +59,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from services.coordination_meetings import plan_meetings
     from services.split_shift import split_shift_teacher_names
     from services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
+    from services.centre_hours import make_way
     from services.fol_gpp import attach_fol_to_gpp, detached_fol
     from services.shared_edges import mid_day_shared, move_shared_to_day_edges
     from services.lunch import affected_days, ensure_lunches, lunch_warnings
@@ -67,6 +69,10 @@ from .serializers import serialize_activity, serialize_conflict, serialize_confl
 
 # El màxim de dies d'assistència és cedible com a últim recurs: s'accepta i es mostra a `unmet`.
 RELAXED_CONFLICT_TYPES = {"group_same_subject_day", "teacher_max_days", "teacher_max_attendance_days", "teacher_max_span"}
+# Límits que poden tenir excepcions aprovades en una proposta.
+EXCEPTION_CONFLICT_TYPES = {
+    "teacher_max_days", "teacher_max_attendance_days", "teacher_max_span", "group_min_daily_hours",
+}
 
 
 class SchedulerUseCases:
@@ -77,6 +83,9 @@ class SchedulerUseCases:
 
     @staticmethod
     def _conflict_key(conflict: Any) -> tuple:
+        if conflict.type in EXCEPTION_CONFLICT_TYPES:
+            # Es compara per qui i quin dia, no per hora ni per activitats.
+            return (conflict.type, conflict.day, conflict.teacher, (conflict.data or {}).get("group"))
         return (
             conflict.type,
             conflict.day,
@@ -851,6 +860,19 @@ class SchedulerUseCases:
             target_activity.start = start
             linked_previous = move_linked(partners, day, start, hour_names)
 
+        def new_conflict_ids():
+            return {
+                i for c in self._scheduler_engine.validate(self._build_schedule(current_activities))
+                if self._conflict_key(c) not in baseline_keys for i in (c.activities or [])
+            }
+
+        with self._frozen_configuration():
+            centre_previous = make_way(
+                current_activities, {target_activity.id, *linked_previous},
+                self._time_labels.get("day_names", []), self._time_labels.get("hour_names", []),
+                new_conflict_ids,
+            )
+
         candidate_schedule = self._build_schedule(current_activities)
         conflicts = self._scheduler_engine.validate(candidate_schedule)
 
@@ -894,6 +916,9 @@ class SchedulerUseCases:
             swapped = [b.id for b in blocking]
 
         if new_conflicts:
+            for item in current_activities:
+                if item.id in centre_previous:
+                    item.day, item.start = centre_previous[item.id]
             exclude_pairs = {(day, start)}
             if not newly_placed:
                 exclude_pairs.add((previous_day, previous_start))

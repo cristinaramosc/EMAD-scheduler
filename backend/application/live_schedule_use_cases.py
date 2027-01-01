@@ -22,6 +22,7 @@ try:
     from backend.services.lunch import affected_days, ensure_lunches
     from backend.services.split_shift import split_shift_teacher_names
     from backend.services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
+    from backend.services.centre_hours import make_way
     from backend.services.coordination_meetings import is_joint_coordination_subject
     from backend.services.schedule_pdf_exporter import classify_activity
 except ModuleNotFoundError:  # pragma: no cover
@@ -42,6 +43,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from services.lunch import affected_days, ensure_lunches
     from services.split_shift import split_shift_teacher_names
     from services.linked_activities import blocked_message, linked_partners, move_linked, swap_into
+    from services.centre_hours import make_way
     from services.coordination_meetings import is_joint_coordination_subject
     from services.schedule_pdf_exporter import classify_activity
 
@@ -345,6 +347,14 @@ class LiveScheduleUseCases:
         target.start = start
         move_linked(target_links, day, start, hour_names)
         visited = set()
+        make_way(
+            activities, {target.id, *locked_ids},
+            ["Dilluns", "Dimarts", "Dimecres", "Dijous", "Divendres"], hour_names,
+            lambda: {
+                i for c in self._engine.validate()
+                if self._conflict_key(c) not in baseline_keys for i in (c.activities or [])
+            },
+        )
 
         def conflicts_to_move() -> List[Activity]:
             new_conflicts = [
