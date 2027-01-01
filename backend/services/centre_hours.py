@@ -55,7 +55,8 @@ def make_way(activities, moved_ids, day_names, hour_names, new_conflict_ids):
             # L'última etiqueta només marca el final de la jornada.
             for first in range(end - length + 1):
                 distance = min((min(abs(first - b - 1), abs(first + length - b)) for b in busy), default=0)
-                candidates.append((day != original[0], distance, abs(first - index.get(original[1], 0)), day, first))
+                outside = first < index.get("10:00", 0) or first + length > index.get("19:00", end)
+                candidates.append((outside, day != original[0], distance, abs(first - index.get(original[1], 0)), day, first))
         for *_, day, first in sorted(candidates):
             item.day, item.start = day, hour_names[first]
             if item.id not in new_conflict_ids():

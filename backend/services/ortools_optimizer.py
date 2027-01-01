@@ -4,6 +4,7 @@ Les regles generals són aquí; les decisions concretes (noms de grups,
 professors i assignatures) són a `data/regles_horari.json`.
 """
 import os
+import threading
 import time
 from collections import defaultdict
 
@@ -203,6 +204,20 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
                 m.AddBoolOr([need.Not(), miss] + [l for _, l in opts]); soft(miss, 80000)
                 m.AddAtMostOne([l for _, l in opts])
                 DIN[(t, d)] = opts; lunch = opts
+                for w, l in opts:  # dinar preferent de 13 a 14 o de 14 a 15
+                    if w < H['13:00']: soft(l, R.get('pes_dinar_abans_13', 250))
+                    elif w > H['14:00']: soft(l, R.get('pes_dinar_abans_13', 250) // 4)
+            # hores de centre: en horari lectiu i mai per allargar la tarda
+            slot = R.get('hores_centre_franja')
+            for k in range(len(HN)):
+                if cl[k] is None or not slot: continue
+                mati, tarda = [[H[x] for x in slot[name]] for name in ('preferida', 'tarda')]
+                cost = 0 if mati[0] <= k < mati[1] else slot['pes_tarda'] if tarda[0] <= k < tarda[1] else slot['pes_fora']
+                for q in ('1q', '2q'):
+                    if cost: soft(cl[k][q], cost)
+                    if k >= H['14:00']:
+                        after = [b for later in range(k + 1, len(HN)) for i in ids if quarter(items[i]['subject']) in (None, q) for b in cover(i, d, later)]
+                        late = m.NewBoolVar(''); m.AddBoolOr([late, cl[k][q].Not()] + after); soft(late, slot['pes_al_final'])
             # ningú espera en un quadrimestre per una classe que només té a l'altre
             for q in ('1q', '2q'):
                 inq = spans(occq[q], d, t)
@@ -256,6 +271,12 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
                 if low_h:
                     short = m.NewBoolVar(''); m.Add(n >= int(low_h * 2)).OnlyEnforceIf(short.Not()); soft(short, 5002)
                 if g in R['grups_cada_dia']: m.Add(n >= 1)
+                for pref in R.get('inici_preferit', []):
+                    if g not in pref['grups']: continue
+                    first, used = H[pref['hora']], OR(occ)
+                    for k in range(first): soft(occ[k], pref['pes'])
+                    for k in range(first, len(HN) - 1):  # cada mitja hora de retard
+                        late = m.NewBoolVar(''); m.AddBoolOr([late, used.Not(), OR(occ[:k + 1])]); soft(late, pref['pes'])
                 hi, lo, p1, p0 = BAL[(g, q)]
                 m.Add(hi >= n); m.Add(lo <= n).OnlyEnforceIf(OR(occ))
                 mn = CFG['group_min_daily_hours_constraints'].get(g.upper())
@@ -361,9 +382,22 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
     m.Minimize(sum(w * v for w, v in pen if w))
     import random
     random.seed(3); T0 = time.time(); LIMIT = seconds
-    def run(model, sec):
+    def run(model, sec, first_after=None):
         sv = cp_model.CpSolver(); sv.parameters.max_time_in_seconds = sec; sv.parameters.num_workers = max(4, min(8, os.cpu_count() or 4))
-        st = sv.Solve(model)
+        if first_after is None:
+            st = sv.Solve(model)
+        else:  # fase 1: n'hi ha prou amb una solució vàlida
+            found, done, began = threading.Event(), threading.Event(), time.time()
+            class Found(cp_model.CpSolverSolutionCallback):
+                def on_solution_callback(self):
+                    found.set()
+            def watch():
+                while not done.wait(1):
+                    if found.is_set() and (stop() or time.time() - began >= first_after):
+                        sv.StopSearch()
+            watcher = threading.Thread(target=watch, daemon=True); watcher.start()
+            st = sv.Solve(model, Found())
+            done.set(); watcher.join()
         if st not in (cp_model.OPTIMAL, cp_model.FEASIBLE): return None, None, sv.StatusName(st)
         return list(sv.ResponseProto().solution), sv.ObjectiveValue(), sv.StatusName(st)
     # fase 1: la solució vàlida més propera a v7
@@ -373,16 +407,17 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
     keep = [b for i, a in enumerate(items) if not is_meeting(a) and (b := here(i, a)) is not None]
     m1.Minimize(sum(1 - b for b in keep) + sum(3000 * x for w, x in pen if w in (3000, 20000, 80000)))
     progress(0.02, 'Buscant una primera solució vàlida')
-    sol, _, st = run(m1, LIMIT * 0.4)
-    if sol is None and not stop(): sol, _, st = run(m1, LIMIT * 0.4)
+    sol, _, st = run(m1, LIMIT * 0.4, 45)
+    if sol is None and not stop(): sol, _, st = run(m1, LIMIT * 0.4, 45)
     if sol is None: raise OptimizerError(f'No s’ha trobat cap horari que compleixi les regles obligatòries ({st}).')
     full = sum(w * v for w, v in pen if w)
     def val(e, sol): return sum(w * sol[v.Index()] for w, v in pen if w and hasattr(v, 'Index'))
     best = val(full, sol); rounds = 0
+    plateau, last_gain = float(R.get('minuts_sense_millora', 3)) * 60, time.time()
     teachers = sorted(by_t)
     Xi = [{k: b.Index() for k, b in X[i].items()} for i in range(len(items))]
     allv = [b for i in range(len(items)) if not is_meeting(items[i]) for b in X[i].values()] + list(C.values())
-    while time.time() - T0 < LIMIT and not stop():
+    while time.time() - T0 < LIMIT and time.time() - last_gain < plateau and not stop():
         progress(min(0.98, (time.time() - T0) / LIMIT), 'Millorant l’horari')
         free = set(random.sample(teachers, random.choice((3, 4, 5))))
         cells = defaultdict(set)
@@ -428,6 +463,7 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
         new, obj, st = run(m2, min(7, max(1, LIMIT - (time.time() - T0))))
         rounds += 1
         del m2, P; import gc; gc.collect()
+        if new is not None and obj < best: last_gain = time.time()
         if new is not None and obj <= best:
             sol, best = new, obj
     class _S:

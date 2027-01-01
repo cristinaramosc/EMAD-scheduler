@@ -1,5 +1,9 @@
 {
-  "minuts": 15,
+  "minuts": 8,
+  "hores_centre_franja": {"preferida": ["10:00", "14:00"], "tarda": ["15:00", "19:00"], "pes_tarda": 60, "pes_fora": 300, "pes_al_final": 800},
+  "pes_dinar_abans_13": 250,
+  "minuts_sense_millora": 3,
+  "inici_preferit": [{"grups": ["Comú", "GI", "GP"], "hora": "15:00", "pes": 300}],
   "pes_espera_quadrimestre": 5001,
   "minim_hores_preferent": {"1r COM": 4},
   "coordinacio_per_quadrimestre": [{"professor": "Sònia", "hores": 1.5}],
