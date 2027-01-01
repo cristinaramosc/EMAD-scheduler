@@ -119,6 +119,66 @@ def test_max_session_days_from_academic_data_limits_block_splitting() -> None:
     assert requirement.max_days == 1
 
 
+def test_ed_absence_days_prefer_classes_for_the_other_director_not_the_secretary() -> None:
+    repo = AcademicDataRepository()
+    teachers = ("Eli Ramos", "Cristina Puig", "Núria Soler")
+    for name in teachers:
+        repo.create_teacher({"name": name, "coordination_name": "ED"})
+
+    days = ["Dilluns", "Dimarts", "Dimecres", "Dijous", "Divendres"]
+    hours = ["8:00", "8:30", "9:00"]
+    repo.upsert_teacher_restriction(
+        {"teacher": "Eli Ramos", "unavailable_slots": ["Dilluns-8:00", "Dilluns-8:30"]}
+    )
+    repo.upsert_teacher_restriction(
+        {
+            "teacher": "Cristina Puig",
+            "unavailable_slots": [
+                "Divendres-8:00",
+                "Divendres-8:30",
+                "Dijous-8:00",
+            ],
+        }
+    )
+    repo.upsert_teacher_restriction(
+        {"teacher": "Núria Soler", "unavailable_slots": ["Dimecres-8:00", "Dimecres-8:30"]}
+    )
+    use_cases = SchedulerUseCases(
+        requirement_repo=RequirementRepository(),
+        scheduler_engine=SchedulerEngine(),
+        proposal_store={},
+        school_calendar=SchoolCalendar(days=list(range(5)), periods_per_day=2),
+        time_labels={"day_names": days, "hour_names": hours},
+        academic_data_repo=repo,
+    )
+
+    requirements = [
+        use_cases._build_requirement_from_assignment(
+            index,
+            {
+                "teacher": name,
+                "subject": "Dibuix",
+                "group": "1A",
+                "weekly_hours": 1.0,
+                "min_block_duration": 0.5,
+                "max_consecutive_hours": 1.0,
+                "preferred_day": "Dimarts" if name == "Eli Ramos" else "",
+            },
+            set(),
+            set(),
+        )
+        for index, name in enumerate(teachers, start=1)
+    ]
+
+    use_cases._apply_ed_absence_teaching_preferences(
+        requirements, repo.active_teacher_restrictions(), days, hours
+    )
+
+    assert requirements[0].preferred_days == "Dimarts, Divendres"
+    assert requirements[1].preferred_days == "Dilluns"
+    assert requirements[2].preferred_days is None
+
+
 def test_max_session_days_field_is_used_when_present() -> None:
     """Si les dades acadèmiques venen amb `max_session_days`, aquest valor
     és el que ha de decidir com es reparteix el bloc i no el default de 1."""

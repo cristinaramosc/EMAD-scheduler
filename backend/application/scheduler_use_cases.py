@@ -359,6 +359,9 @@ class SchedulerUseCases:
             )
             for index, assignment in enumerate(flexible_assignments, start=1)
         ]
+        self._apply_ed_absence_teaching_preferences(
+            requirements, teacher_restrictions, day_names, hour_names
+        )
         blocked_activities = self._build_blocked_activities_from_restrictions(
             teacher_restrictions,
             group_restrictions,
@@ -2193,6 +2196,97 @@ class SchedulerUseCases:
         if explicit.casefold() == "cap":
             return None
         return explicit or None
+
+    def _apply_ed_absence_teaching_preferences(
+        self,
+        requirements: List[TeachingRequirement],
+        teacher_restrictions: List[Dict[str, Any]],
+        day_names: List[str],
+        hour_names: List[str],
+    ) -> None:
+        if self._academic_data_repo is None:
+            return
+
+        ed_directors: Dict[str, str] = {}
+        for teacher in self._academic_data_repo.list_teachers():
+            name = str(teacher.get("name") or "").strip()
+            first_name = name.split(maxsplit=1)[0].casefold() if name else ""
+            if (
+                str(teacher.get("coordination_name") or "").strip().casefold() == "ed"
+                and first_name in {"eli", "cristina"}
+            ):
+                ed_directors[first_name] = name
+        if set(ed_directors) != {"eli", "cristina"}:
+            return
+
+        usable_hours = {
+            str(hour).strip().casefold()
+            for hour in hour_names[: self._school_calendar.periods_per_day]
+            if str(hour).strip()
+        }
+        if not usable_hours:
+            return
+
+        day_lookup = {str(day).strip().casefold(): str(day).strip() for day in day_names}
+        hour_lookup = {str(hour).strip().casefold(): str(hour).strip() for hour in hour_names}
+        unavailable_by_teacher: Dict[str, Dict[str, set[str]]] = {}
+        for restriction in teacher_restrictions:
+            names = teacher_names(restriction.get("teacher") or "")
+            for teacher_name in names:
+                blocked_by_day = unavailable_by_teacher.setdefault(
+                    teacher_name.strip().casefold(), {}
+                )
+                for slot in restriction.get("unavailable_slots") or []:
+                    text = str(slot).strip()
+                    day, separator, hour = text.rpartition(" ")
+                    if not separator:
+                        day, separator, hour = text.rpartition("-")
+                    day_key = day_lookup.get(day.strip().casefold())
+                    hour_key = hour_lookup.get(hour.strip().casefold())
+                    if separator and day_key and hour_key:
+                        blocked_by_day.setdefault(day_key.casefold(), set()).add(
+                            hour_key.casefold()
+                        )
+
+        preferred_by_teacher: Dict[str, List[str]] = {}
+        for absent_first_name, other_first_name in (
+            ("eli", "cristina"),
+            ("cristina", "eli"),
+        ):
+            absent_teacher = ed_directors[absent_first_name].casefold()
+            other_teacher = ed_directors[other_first_name].casefold()
+            blocked_by_day = unavailable_by_teacher.get(absent_teacher, {})
+            absent_days = [
+                day
+                for day in day_names
+                if usable_hours <= blocked_by_day.get(str(day).strip().casefold(), set())
+            ]
+            if absent_days:
+                preferred_by_teacher[other_teacher] = absent_days
+
+        for requirement in requirements:
+            requirement_teachers = {
+                name.strip().casefold() for name in teacher_names(requirement.teacher_id)
+            }
+            preferred_days = [
+                day
+                for teacher_name in requirement_teachers
+                for day in preferred_by_teacher.get(teacher_name, [])
+            ]
+            if not preferred_days:
+                continue
+
+            existing_days = [
+                item.strip()
+                for item in re.split(r"[,;/+]", requirement.preferred_days or "")
+                if item.strip()
+            ]
+            seen = {day.casefold() for day in existing_days}
+            for day in preferred_days:
+                if day.casefold() not in seen:
+                    existing_days.append(day)
+                    seen.add(day.casefold())
+            requirement.preferred_days = ", ".join(existing_days)
 
     def _expand_preferred_availability_to_blocked_slots(
         self,
