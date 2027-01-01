@@ -842,7 +842,7 @@ export default function App() {
   function parseSessionLengths(value) {
     return value
       .split("+")
-      .map((part) => part.trim())
+      .map((part) => part.trim().replace(",", "."))
       .filter(Boolean)
       .map((part) => parseFloat(part))
       .filter((value) => !Number.isNaN(value));
@@ -5555,7 +5555,7 @@ export default function App() {
                             <input
                               value={assignmentEditValues.allowed_session_lengths}
                               placeholder="2+3"
-                              title="Aquest valor pertany a l'assignatura; es desarà per a totes les assignacions que la facin servir."
+                              title="Durades de sessió d'aquesta assignació, p. ex. 1,5+1,5"
                               onChange={(event) => setAssignmentEditValues({ ...assignmentEditValues, allowed_session_lengths: event.target.value })}
                             />
                           ) : (
@@ -5677,23 +5677,12 @@ export default function App() {
                                   preferred_day: assignmentEditValues.preferred_day || "",
                                   max_session_days: assignmentEditValues.max_session_days,
                                   consecutive_group: assignmentEditValues.consecutive_group,
+                                  allowed_session_lengths: parseSessionLengths(assignmentEditValues.allowed_session_lengths),
                                 };
                                 const res = await updateAssignment(a.id, payload);
                                 if (!res.ok) {
                                   alert("No s'ha pogut actualitzar l'assignació docent.");
                                   return;
-                                }
-                                const newLengths = parseSessionLengths(assignmentEditValues.allowed_session_lengths);
-                                const subjectRecord = academicSubjects.find((s) => s.name === assignmentEditValues.subject);
-                                if (subjectRecord) {
-                                  const subjectRes = await updateSubject(subjectRecord.name, {
-                                    name: subjectRecord.name,
-                                    weekly_hours: subjectRecord.weekly_hours || 0,
-                                    allowed_session_lengths: newLengths,
-                                  });
-                                  if (!subjectRes.ok) {
-                                    alert("S'ha desat l'assignació, però no les durades de sessió de l'assignatura.");
-                                  }
                                 }
                                 setAssignmentEdit(null);
                                 await refreshAcademicLists();

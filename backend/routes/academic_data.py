@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -270,7 +270,7 @@ class AssignmentDTO(BaseModel):
     fixed_day: Optional[str] = ""
     preferred_day: Optional[str] = ""
     fixed_start: Optional[str] = ""
-    max_session_days: Optional[str] = ""
+    max_session_days: Optional[Union[int, str]] = ""
     consecutive_group: Optional[str] = ""
     support_group: Optional[str] = ""
 
@@ -286,7 +286,7 @@ class AssignmentUpdateDTO(BaseModel):
     fixed_day: Optional[str] = None
     preferred_day: Optional[str] = None
     fixed_start: Optional[str] = None
-    max_session_days: Optional[str] = None
+    max_session_days: Optional[Union[int, str]] = None
     consecutive_group: Optional[str] = None
     support_group: Optional[str] = None
 
@@ -726,7 +726,8 @@ def update_assignment(assignment_id: str, payload: AssignmentUpdateDTO):
         raise HTTPException(status_code=404, detail="assignment_not_found")
     updated = {**current, **{k: v for k, v in payload.model_dump().items() if v is not None}}
     subject = next((s for s in list_subjects() if _normalized_name(s.get("name")) == _normalized_name(updated["subject"])), None)
-    if subject:
+    # Les durades pròpies de l'assignació manen sobre les de l'assignatura.
+    if subject and payload.allowed_session_lengths is None:
         updated["allowed_session_lengths"] = subject.get("allowed_session_lengths", [])
     try:
         repo.update_canonical_assignment(assignment_id, updated)
