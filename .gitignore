@@ -18,6 +18,7 @@ venv/
 frontend/dist/
 backend/data/excel_templates/
 backend/data/working_timetable.json
+backend/data/academic_data.json
 *.orig
 *.tar.gz
 *.b64

@@ -2,11 +2,25 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import wraps
+import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Callable, Dict, Iterable, List, Tuple
 
 
 Record = Dict[str, Any]
 Store = Dict[str, Dict[str, Any]]
+
+
+def _persist_after(method: Callable[..., Any]) -> Callable[..., Any]:
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        result = method(self, *args, **kwargs)
+        self._persist_state()
+        return result
+
+    return wrapped
 
 
 @dataclass
@@ -72,7 +86,21 @@ def _normalize_key(value: str) -> str:
 
 
 class AcademicDataRepository:
-    def __init__(self) -> None:
+    """Academic records with optional JSON persistence across backend restarts."""
+
+    _PERSISTED_STORES = (
+        "_teachers",
+        "_groups",
+        "_subjects",
+        "_assignments",
+        "_rooms",
+        "_teacher_restrictions",
+        "_group_restrictions",
+        "_coordination_meetings",
+        "_canonical_assignments",
+    )
+
+    def __init__(self, storage_path: Path | None = None) -> None:
         self._teachers: Store = {}
         self._groups: Store = {}
         self._subjects: Store = {}
@@ -85,6 +113,8 @@ class AcademicDataRepository:
         # canonical assignments represent weekly loads per assignment row
         self._canonical_assignments: Store = {}
         self._next_assignment_id = 1
+        self._breaks: List[Record] = []
+        self._storage_path = Path(storage_path) if storage_path is not None else None
 
         try:
             # lazy import to avoid cycles
@@ -96,6 +126,48 @@ class AcademicDataRepository:
 
             self._decomposer = SessionDecomposer()
 
+        self._load_persisted_state()
+
+    def _load_persisted_state(self) -> None:
+        if self._storage_path is None or not self._storage_path.exists():
+            return
+
+        payload = json.loads(self._storage_path.read_text(encoding="utf-8"))
+        if payload.get("version") != 1:
+            raise ValueError(f"Unsupported academic data snapshot version: {payload.get('version')!r}")
+
+        for name in self._PERSISTED_STORES:
+            store = payload.get(name, {})
+            if not isinstance(store, dict):
+                raise ValueError(f"Invalid academic data snapshot store: {name}")
+            setattr(self, name, store)
+        self._breaks = list(payload.get("_breaks", []))
+        self._next_assignment_id = int(payload.get("_next_assignment_id", 1))
+
+    def _persist_state(self) -> None:
+        if self._storage_path is None:
+            return
+
+        self._storage_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": 1,
+            **{name: getattr(self, name) for name in self._PERSISTED_STORES},
+            "_breaks": self._breaks,
+            "_next_assignment_id": self._next_assignment_id,
+        }
+        temporary_path = None
+        try:
+            with NamedTemporaryFile(
+                "w", encoding="utf-8", delete=False, dir=self._storage_path.parent
+            ) as handle:
+                temporary_path = Path(handle.name)
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+            temporary_path.replace(self._storage_path)
+        finally:
+            if temporary_path is not None and temporary_path.exists():
+                temporary_path.unlink()
+
+    @_persist_after
     def apply_snapshot(self, snapshot: Dict[str, List[Record]], warnings: Iterable[str] | None = None) -> AcademicImportReport:
         teachers = self._apply_dataset(
             self._teachers,
@@ -191,6 +263,7 @@ class AcademicDataRepository:
             "coordination_meetings": len(self._active_records(self._coordination_meetings)),
         }
 
+    @_persist_after
     def clear_all(self) -> None:
         self._teachers.clear()
         self._groups.clear()
@@ -215,6 +288,7 @@ class AcademicDataRepository:
         self._next_assignment_id += 1
         return assignment_id
 
+    @_persist_after
     def create_canonical_assignment(self, record: Record) -> str:
         """Create a canonical teaching assignment row and rebuild sessions."""
         canonical_record = deepcopy(record)
@@ -224,6 +298,7 @@ class AcademicDataRepository:
         self._rebuild_sessions_for_canonical(assignment_id)
         return assignment_id
 
+    @_persist_after
     def update_canonical_assignment(self, assignment_id: str, record: Record) -> None:
         existing = self._canonical_assignments.get(assignment_id)
         if existing is None or not existing.get("active", False):
@@ -265,6 +340,7 @@ class AcademicDataRepository:
         record.pop("id", None)
         return self.create_canonical_assignment(record)
 
+    @_persist_after
     def delete_canonical_assignment(self, assignment_id: str) -> None:
         existing = self._canonical_assignments.get(assignment_id)
         if existing is None or not existing.get("active", False):
@@ -282,6 +358,7 @@ class AcademicDataRepository:
             return text
         return f"{text} {quarter}"
 
+    @_persist_after
     def merge_quarter_assignments(self, first_id: str, second_id: str) -> str:
         """Compacta dues assignacions (normalment d'1 hora cadascuna, una
         pensada per al 1r trimestre i l'altra pel 2n) en una de sola de 2
@@ -328,6 +405,7 @@ class AcademicDataRepository:
 
         return self.create_canonical_assignment(merged_record)
 
+    @_persist_after
     def split_merged_assignment(self, assignment_id: str) -> List[str]:
         """Desfà una assignació compactada amb merge_quarter_assignments,
         recuperant les dues assignacions originals per separat."""
@@ -439,12 +517,14 @@ class AcademicDataRepository:
     def list_teachers(self) -> List[Record]:
         return self._active_records(self._teachers)
 
+    @_persist_after
     def create_teacher(self, record: Record) -> None:
         key = _normalize_key(record["name"])
         if self._teachers.get(key) and self._teachers[key].get("active", False):
             raise KeyError("teacher_already_exists")
         self._teachers[key] = {"record": deepcopy(record), "active": True}
 
+    @_persist_after
     def update_teacher(self, old_name: str, record: Record) -> None:
         old_key = _normalize_key(old_name)
         existing = self._teachers.get(old_key)
@@ -457,6 +537,7 @@ class AcademicDataRepository:
         self._teachers[new_key] = {"record": deepcopy(record), "active": True}
         self._rename_teacher_references(old_name, record["name"])
 
+    @_persist_after
     def delete_teacher(self, name: str) -> None:
         if any(a.get("record", {}).get("teacher") == name and a.get("active", False) for a in self._canonical_assignments.values()):
             raise ValueError("teacher_in_use")
@@ -492,12 +573,14 @@ class AcademicDataRepository:
     def list_groups(self) -> List[Record]:
         return self._active_records(self._groups)
 
+    @_persist_after
     def create_group(self, record: Record) -> None:
         key = _normalize_key(record["name"])
         if self._groups.get(key) and self._groups[key].get("active", False):
             raise KeyError("group_already_exists")
         self._groups[key] = {"record": deepcopy(record), "active": True}
 
+    @_persist_after
     def update_group(self, old_name: str, record: Record) -> None:
         old_key = _normalize_key(old_name)
         existing = self._groups.get(old_key)
@@ -510,6 +593,7 @@ class AcademicDataRepository:
         self._groups[new_key] = {"record": deepcopy(record), "active": True}
         self._rename_group_references(old_name, record["name"])
 
+    @_persist_after
     def delete_group(self, name: str) -> None:
         if any(a.get("record", {}).get("group") == name and a.get("active", False) for a in self._canonical_assignments.values()):
             raise ValueError("group_in_use")
@@ -537,12 +621,14 @@ class AcademicDataRepository:
     def list_subjects(self) -> List[Record]:
         return self._active_records(self._subjects)
 
+    @_persist_after
     def create_subject(self, record: Record) -> None:
         key = _normalize_key(record["name"])
         if self._subjects.get(key) and self._subjects[key].get("active", False):
             raise KeyError("subject_already_exists")
         self._subjects[key] = {"record": deepcopy(record), "active": True}
 
+    @_persist_after
     def update_subject(self, old_name: str, record: Record) -> None:
         old_key = _normalize_key(old_name)
         existing = self._subjects.get(old_key)
@@ -573,6 +659,7 @@ class AcademicDataRepository:
         if record.get("allowed_session_lengths") != previous_record.get("allowed_session_lengths"):
             self._refresh_sessions_for_subject(record["name"])
 
+    @_persist_after
     def delete_subject(self, name: str) -> None:
         if any(a.get("record", {}).get("subject") == name and a.get("active", False) for a in self._canonical_assignments.values()):
             raise ValueError("subject_in_use")
@@ -597,12 +684,14 @@ class AcademicDataRepository:
     def list_rooms(self) -> List[Record]:
         return self._active_records(self._rooms)
 
+    @_persist_after
     def create_room(self, record: Record) -> None:
         key = _normalize_key(record["name"])
         if self._rooms.get(key) and self._rooms[key].get("active", False):
             raise KeyError("room_already_exists")
         self._rooms[key] = {"record": deepcopy(record), "active": True}
 
+    @_persist_after
     def update_room(self, old_name: str, record: Record) -> None:
         old_key = _normalize_key(old_name)
         existing = self._rooms.get(old_key)
@@ -615,6 +704,7 @@ class AcademicDataRepository:
         self._rooms[new_key] = {"record": deepcopy(record), "active": True}
         self._rename_room_references(old_name, record["name"])
 
+    @_persist_after
     def delete_room(self, name: str) -> None:
         if any(a.get("record", {}).get("preferred_room") == name and a.get("active", False) for a in self._canonical_assignments.values()):
             raise ValueError("room_in_use")
@@ -633,6 +723,7 @@ class AcademicDataRepository:
     def list_coordination_meetings(self) -> List[Record]:
         return [normalize_meeting(record) for record in self._active_records(self._coordination_meetings)]
 
+    @_persist_after
     def create_coordination_meeting(self, record: Record) -> None:
         record = normalize_meeting(record)
         key = _normalize_key(record["name"])
@@ -642,6 +733,7 @@ class AcademicDataRepository:
             raise KeyError("coordination_meeting_already_exists")
         self._coordination_meetings[key] = {"record": record, "active": True}
 
+    @_persist_after
     def update_coordination_meeting(self, old_name: str, record: Record) -> None:
         old_key = _normalize_key(old_name)
         existing = self._coordination_meetings.get(old_key)
@@ -656,6 +748,7 @@ class AcademicDataRepository:
         self._coordination_meetings.pop(old_key)
         self._coordination_meetings[new_key] = {"record": record, "active": True}
 
+    @_persist_after
     def delete_coordination_meeting(self, name: str) -> None:
         existing = self._coordination_meetings.get(_normalize_key(name))
         if existing is None or not existing.get("active", False):
@@ -665,10 +758,12 @@ class AcademicDataRepository:
     def list_teacher_restrictions(self) -> List[Record]:
         return self._active_records(self._teacher_restrictions)
 
+    @_persist_after
     def upsert_teacher_restriction(self, record: Record) -> None:
         key = _normalize_key(record["teacher"])
         self._teacher_restrictions[key] = {"record": deepcopy(record), "active": True}
 
+    @_persist_after
     def delete_teacher_restriction(self, teacher: str) -> None:
         key = _normalize_key(teacher)
         existing = self._teacher_restrictions.get(key)
@@ -678,6 +773,7 @@ class AcademicDataRepository:
     def list_group_restrictions(self) -> List[Record]:
         return self._active_records(self._group_restrictions)
 
+    @_persist_after
     def upsert_group_restriction(self, record: Record) -> None:
         key = _normalize_key(record["group"])
         normalized = deepcopy(record)
@@ -696,12 +792,14 @@ class AcademicDataRepository:
         ]
         self._group_restrictions[key] = {"record": normalized, "active": True}
 
+    @_persist_after
     def delete_group_restriction(self, group: str) -> None:
         key = _normalize_key(group)
         existing = self._group_restrictions.get(key)
         if existing:
             existing["active"] = False
 
+    @_persist_after
     def set_breaks(self, records: List[Record]) -> None:
         self._breaks = [deepcopy(record) for record in records]
 

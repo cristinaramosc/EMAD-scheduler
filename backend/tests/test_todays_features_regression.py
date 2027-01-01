@@ -53,15 +53,16 @@ def test_fixed_assignment_accepts_excel_time_with_seconds():
     assert activities[0]["fixed"] is True
 
 
-def test_fol_uf3_gp_is_implicitly_consecutive_with_gpp():
-    assignments = [
-        {"subject": "FOL UF3", "group": "GP", "teacher": "Bego"},
-        {"subject": "GPP", "group": "GP", "teacher": "Cristina"},
-    ]
+def test_fol_uf3_gp_and_com_are_implicitly_consecutive_with_gpp():
+    for group in ("GP", "2n COM", "1r COM"):
+        assignments = [
+            {"subject": "FOL UF3", "group": group, "teacher": "Bego"},
+            {"subject": "GPP", "group": group, "teacher": "Cristina"},
+        ]
 
-    pairs = SchedulerUseCases._resolve_consecutive_pairs(assignments)
+        pairs = SchedulerUseCases._resolve_consecutive_pairs(assignments)
 
-    assert [(first["subject"], second["subject"]) for first, second in pairs] == [("FOL UF3", "GPP")]
+        assert [(first["subject"], second["subject"]) for first, second in pairs] == [("FOL UF3", "GPP")]
 
 
 def test_consecutive_assignment_targets_subject_and_teacher():

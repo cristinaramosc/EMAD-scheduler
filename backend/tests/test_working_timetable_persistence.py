@@ -44,7 +44,7 @@ def test_json_working_timetable_repository_roundtrip(tmp_path: Path) -> None:
     assert loaded.metadata["last_source"] == "proposal"
 
 
-def test_state_is_restored_after_dependency_reset(tmp_path: Path, monkeypatch) -> None:
+def test_state_is_cleared_after_dependency_reset(tmp_path: Path, monkeypatch) -> None:
     persistence_file = tmp_path / "working.json"
     monkeypatch.setenv("EMAD_WORKING_TIMETABLE_FILE", str(persistence_file))
 
@@ -70,11 +70,11 @@ def test_state_is_restored_after_dependency_reset(tmp_path: Path, monkeypatch) -
     reset_dependencies()
     restored = get_dependencies()
 
-    assert len(restored.live_schedule_use_cases.state()["activities"]) == 1
-    assert restored.live_schedule_use_cases.state()["activities"][0]["subject"] == "s1"
+    assert restored.live_schedule_use_cases.state()["activities"] == []
+    assert JsonWorkingTimetableRepository(persistence_file).load_snapshot().active_schedule == []
 
 
-def test_pending_proposal_is_restored_after_dependency_reset(tmp_path: Path, monkeypatch) -> None:
+def test_pending_proposal_is_cleared_after_dependency_reset(tmp_path: Path, monkeypatch) -> None:
     persistence_file = tmp_path / "working.json"
     monkeypatch.setenv("EMAD_WORKING_TIMETABLE_FILE", str(persistence_file))
 
@@ -84,13 +84,15 @@ def test_pending_proposal_is_restored_after_dependency_reset(tmp_path: Path, mon
         import_academic_workbook(
             AcademicWorkbookImportRequest(files=_build_templates(tmp_dir))
         )
-    body = generate_proposals(GenerateRequest(requirement_ids=[]))
-    proposal_id = body["best_proposal"]["id"]
+    generate_proposals(GenerateRequest(requirement_ids=[]))
 
     reset_dependencies()
     restored = get_dependencies()
     state = restored.live_schedule_use_cases.state()
 
-    assert state["proposal"] is not None
-    assert state["proposal"]["id"] == proposal_id
+    assert state["proposal"] is None
+    assert state["generation_stats"] is None
     assert state["unscheduled_activities"] == []
+    cleared_snapshot = JsonWorkingTimetableRepository(persistence_file).load_snapshot()
+    assert cleared_snapshot.current_proposal is None
+    assert cleared_snapshot.generation_stats is None

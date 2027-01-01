@@ -69,6 +69,7 @@ from .serializers import serialize_activity, serialize_conflict, serialize_confl
 
 # El màxim de dies d'assistència és cedible com a últim recurs: s'accepta i es mostra a `unmet`.
 RELAXED_CONFLICT_TYPES = {"group_same_subject_day", "teacher_max_days", "teacher_max_attendance_days", "teacher_max_span"}
+_FIXED_COORDINATION_MEETINGS = {"gràfic", "pfi", "com"}
 # Límits que poden tenir excepcions aprovades en una proposta.
 EXCEPTION_CONFLICT_TYPES = {
     "teacher_max_days", "teacher_max_attendance_days", "teacher_max_span", "group_min_daily_hours",
@@ -1673,6 +1674,11 @@ class SchedulerUseCases:
                 warnings.append(
                     f"Reunió de coordinació «{name}» sense planificar: professor desconegut ({members})."
                 )
+            elif item.get("reason") == "not_fixed_coordination":
+                warnings.append(
+                    f"Reunió de coordinació «{name}» no planificada: les coordinacions fixes "
+                    "disponibles són Gràfic, PFI i COM."
+                )
             else:
                 warnings.append(
                     f"Reunió de coordinació «{name}» sense planificar: no hi ha cap franja lliure "
@@ -1716,8 +1722,21 @@ class SchedulerUseCases:
                 report["unplanned"].append(
                     {"name": meeting.get("name"), "reason": "professor_desconegut", "members": missing}
                 )
+            elif " ".join(str(meeting.get("name") or "").split()).casefold() not in _FIXED_COORDINATION_MEETINGS:
+                report["unplanned"].append(
+                    {
+                        "name": meeting.get("name"),
+                        "reason": "not_fixed_coordination",
+                        "members": [str(name).strip() for name in members if name and str(name).strip()],
+                    }
+                )
             else:
-                valid.append(meeting)
+                valid.append({
+                    **meeting,
+                    "preferred_day": "Dimecres",
+                    "window_start": "8:00",
+                    "window_end": "13:00",
+                })
 
         planned, unplanned = plan_meetings(valid, blocked_by_teacher, day_names, hour_names)
         report["unplanned"].extend(unplanned)
@@ -2315,12 +2334,14 @@ class SchedulerUseCases:
 
         pairs: List[tuple] = []
         seen_pairs: set = set()
-        # Regla curricular específica: FOL UF3 de GP ha de quedar enganxada
-        # a una sessió GPP del mateix grup, independentment del professor.
+        # Regla curricular específica: FOL UF3 de GP i dels grups COM ha de
+        # quedar enganxada a una sessió GPP del mateix grup, independentment
+        # del professor.
         for assignment in assignments:
             group = str(assignment.get("group") or "").strip()
             subject = str(assignment.get("subject") or "").strip()
-            if group.casefold() != "gp" or subject.casefold() != "fol uf3":
+            group_key = group.casefold()
+            if not (group_key == "gp" or "com" in group_key) or subject.casefold() != "fol uf3":
                 continue
             partners = by_group_subject.get((group, "GPP"), [])
             if not partners:

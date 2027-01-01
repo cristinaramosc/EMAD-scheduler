@@ -43,6 +43,39 @@ def test_create_assignment_and_sessions_and_generate():
     assert body["statistics"]["source"] == "academic_workbook"
 
 
+def test_assignment_update_and_session_lengths_survive_dependency_reset(monkeypatch, tmp_path):
+    monkeypatch.setenv("EMAD_ACADEMIC_DATA_FILE", str(tmp_path / "academic_data.json"))
+    reset_dependencies()
+    repo = get_academic_data_repo()
+    repo.create_teacher({"name": "Ada"})
+    repo.create_group({"name": "1r APGI"})
+    assignment_id = repo.create_canonical_assignment({
+        "teacher": "Ada",
+        "subject": "Fonaments",
+        "group": "1r APGI",
+        "weekly_hours": 3.0,
+    })
+
+    response = TestClient(app).patch(
+        f"/academic-data/assignments/{assignment_id}",
+        json={
+            "teacher": "Ada",
+            "subject": "Fonaments",
+            "group": "1r APGI",
+            "weekly_hours": 3.0,
+            "allowed_session_lengths": [1.5, 1.5],
+        },
+    )
+
+    assert response.status_code == 200
+    reset_dependencies()
+    restored = get_academic_data_repo()
+    [assignment] = restored.active_canonical_assignments()
+    sessions = restored.active_teaching_assignments()
+    assert assignment["allowed_session_lengths"] == [1.5, 1.5]
+    assert [session["weekly_hours"] for session in sessions] == [1.5, 1.5]
+
+
 def test_clear_active_schedule_preserves_academic_data():
     reset_dependencies()
     repo = get_academic_data_repo()

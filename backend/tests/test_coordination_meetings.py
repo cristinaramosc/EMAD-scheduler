@@ -292,7 +292,43 @@ def test_generation_reserves_the_meeting_before_the_classes_and_nothing_overlaps
     assert meeting["fixed"] is True and meeting["group"] == ""
     assert set(meeting["teacher"].split(", ")) == {"Sònia", "Eli", "Cristina"}
     assert result["best_proposal"]["conflicts"] == []
-    assert len(activities) == 4  # 3 classes + la reunió
+    assert len([item for item in activities if item.get("group") == "G1"]) == 3
+    assert len([item for item in activities if is_joint_coordination_subject(item["subject"])]) == 1
+
+
+def test_generation_only_schedules_fixed_coordination_names_on_wednesday_morning():
+    repo = AcademicDataRepository()
+    _school_with_meeting(repo)
+    meeting = repo.list_coordination_meetings()[0]
+    repo.update_coordination_meeting(
+        "Gràfic",
+        {**meeting, "preferred_day": "Divendres", "window_start": "14:00", "window_end": "16:00"},
+    )
+    repo.create_coordination_meeting(
+        {"name": "PFI", "coordinator": "Eli", "participants": ["Sònia"], "preferred_day": "Dijous", "window_start": "14:00", "window_end": "16:00"}
+    )
+    repo.create_coordination_meeting(
+        {"name": "COM", "coordinator": "Cristina", "participants": ["Sònia"], "preferred_day": "Dilluns", "window_start": "15:00", "window_end": "17:00"}
+    )
+    repo.create_coordination_meeting(
+        {"name": "Direcció", "coordinator": "Sònia", "participants": ["Eli"]}
+    )
+
+    planned, report = _generation_use_cases(repo)._plan_coordination_meeting_activities([], DAYS, HOURS)
+
+    assert {item["name"].casefold() for item in report["planned"]} == {"gràfic", "pfi", "com"}
+    assert all(
+        item["day"] == "Dimecres"
+        and HOURS.index(item["start"]) + round(item["hours"] * 2) <= HOURS.index("13:00")
+        for item in report["planned"]
+    )
+    assert report["unplanned"] == [
+        {
+            "name": "Direcció",
+            "reason": "not_fixed_coordination",
+            "members": ["Sònia", "Eli"],
+        }
+    ]
 
 
 def test_the_generator_receives_the_meeting_as_a_fixed_activity_so_classes_cannot_take_its_hour(monkeypatch):
@@ -330,6 +366,16 @@ def test_a_meeting_with_an_unknown_teacher_is_reported_not_silently_dropped():
 
     unplanned = result["coordination_meetings"]["unplanned"]
     assert unplanned == [{"name": "Fantasma", "reason": "professor_desconegut", "members": ["Ningú"]}]
+
+
+def test_unsupported_coordination_name_has_a_specific_incident_message():
+    text = SchedulerUseCases._coordination_unplanned_warnings(
+        {"unplanned": [{"name": "Direcció", "members": ["Sònia"], "reason": "not_fixed_coordination"}]}
+    )
+
+    assert text == [
+        "Reunió de coordinació «Direcció» no planificada: les coordinacions fixes disponibles són Gràfic, PFI i COM."
+    ]
 
 
 def test_an_unplanned_meeting_shows_up_in_the_generation_incidents_of_every_proposal():

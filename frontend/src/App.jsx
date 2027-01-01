@@ -5700,7 +5700,16 @@ export default function App() {
                                 };
                                 const res = await updateAssignment(a.id, payload);
                                 if (!res.ok) {
-                                  alert("No s'ha pogut actualitzar l'assignació docent.");
+                                  if (res.status === 404) {
+                                    await refreshAcademicLists();
+                                    alert("L'assignació ja no és al servidor. He actualitzat les dades acadèmiques; si no hi apareix, torna a importar el full.");
+                                  } else {
+                                    const detail = res.data?.detail;
+                                    const reason = typeof detail === "string"
+                                      ? detail
+                                      : detail ? JSON.stringify(detail) : `HTTP ${res.status}`;
+                                    alert(`No s'ha pogut actualitzar l'assignació docent: ${reason}`);
+                                  }
                                   return;
                                 }
                                 setAssignmentEdit(null);

@@ -1,10 +1,10 @@
 """Reunions de coordinació conjuntes.
 
 Una reunió conjunta és una hora de coordinació que fan junts un coordinador/a
-(p. ex. el de Gràfic, PFI o COM) i uns participants fixos (p. ex. Eli i
-Cristina). Es defineix a les dades acadèmiques (full "Coordinacions" de
-l'Excel o /academic-data/coordination-meetings) perquè es pugui canviar el
-coordinador/a, la durada o l'horari sense tocar codi.
+(Gràfic, PFI o COM) i uns participants fixos. Es defineix a les dades
+acadèmiques (full "Coordinacions" de l'Excel o /academic-data/coordination-meetings)
+per poder canviar el coordinador/a, els participants o la durada. La generació
+només programa aquestes tres reunions, sempre dimecres entre les 8:00 i les 13:00.
 
 Camp d'una reunió:
   name          nom de la reunió (p. ex. "Gràfic")

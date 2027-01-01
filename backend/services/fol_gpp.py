@@ -136,6 +136,43 @@ def attach_fol_to_gpp(activities, hour_names, conflict_keys, group_gaps) -> int:
                             best = (score, [(i, i.day, i.start) for i in activities])
                     for item, old_day, old_start in original:
                         item.day, item.start = old_day, old_start
+
+        if best is None:
+            fol_start = hours[fol.start]
+            fol_end = fol_start + int(fol.duration)
+            for gpp in activities:
+                if (
+                    not _is_gpp(gpp)
+                    or gpp.fixed
+                    or _groups(gpp) != groups
+                    or gpp.start not in hours
+                    or gpp.day == fol.day
+                ):
+                    continue
+
+                original_day, original_start = gpp.day, gpp.start
+                duration = int(gpp.duration)
+                for gap in range(_BREAK_GAP + 1):
+                    candidate_starts = (
+                        fol_start - gap - duration,
+                        fol_end + gap,
+                    )
+                    for start in candidate_starts:
+                        if start < 0 or start + duration > len(hour_names):
+                            continue
+
+                        gpp.day, gpp.start = fol.day, hour_names[start]
+                        if (
+                            _attached(fol, activities, hours)
+                            and group_gaps(activities) <= gaps_before
+                            and not (conflict_keys(activities) - baseline)
+                        ):
+                            moved = sum((item.day, item.start) != (day, slot) for item, day, slot in original)
+                            score = (_teacher_gaps(activities, hours), moved)
+                            if best is None or score < best[0]:
+                                best = (score, [(item, item.day, item.start) for item in activities])
+                        gpp.day, gpp.start = original_day, original_start
+
         if best is not None:
             for item, day, start in best[1]:
                 item.day, item.start = day, start

@@ -1,15 +1,10 @@
-"""Emmagatzematge de propostes en memòria amb recuperació automàtica.
+"""Emmagatzematge de propostes en memòria amb recuperació des del snapshot.
 
 `proposal_store` és un diccionari en memòria compartit pels casos d'ús
 (generar, acceptar, moure, assistent...). Com que no es persisteix sencer —
-només es desa la *proposta pendent* dins `working_timetable.json`—, després de
-reiniciar el backend (o d'un `uvicorn --reload` per qualsevol canvi de codi)
-qualsevol id de proposta que la interfície encara tingui obert deixava de
-trobar-se i totes aquelles accions responien `proposal_not_found`.
-
-`ProposalStore` manté el comportament de diccionari però, quan se li demana un
-id que no té, intenta reconstruir-lo de la proposta pendent desada al
-snapshot. Així la interfície no queda trencada per un reinici del backend.
+només es desa la *proposta pendent* dins `working_timetable.json`—, pot
+reconstruir una proposta mentre el snapshot actual la conté. L'arrencada de
+l'aplicació buida aquest snapshot juntament amb l'horari actiu.
 """
 
 from __future__ import annotations
