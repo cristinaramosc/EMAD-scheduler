@@ -10,11 +10,21 @@ from collections import defaultdict
 
 try:
     from ortools.sat.python import cp_model
+    from backend.scheduler_engine.constraints.group_same_subject_day import (
+        is_split_allowed,
+        is_unconditionally_repeatable_subject,
+        split_allowed_keys,
+    )
     from backend.scheduler_engine.models.activity import Activity
     from backend.scheduler_engine.subject_utils import is_non_class_subject
     from backend.services.lunch import MORNING_GROUPS, AFTERNOON_GROUPS
 except ModuleNotFoundError:  # pragma: no cover
     from ortools.sat.python import cp_model
+    from scheduler_engine.constraints.group_same_subject_day import (
+        is_split_allowed,
+        is_unconditionally_repeatable_subject,
+        split_allowed_keys,
+    )
     from scheduler_engine.models.activity import Activity
     from scheduler_engine.subject_utils import is_non_class_subject
     from services.lunch import MORNING_GROUPS, AFTERNOON_GROUPS
@@ -24,7 +34,7 @@ class OptimizerError(RuntimeError):
     pass
 
 
-def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
+def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop, relax_fixes=False):
     """prev: activitats (dict) de la proposta de partida. Retorna (activitats, avisos)."""
     notes = []
     HN = CFG['hour_names']; H = {n: i for i, n in enumerate(HN)}; NS = len(HN) - 1
@@ -94,10 +104,15 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
             here = (DAYS.index(a['day']), H[a['start']]) if a.get('day') in DAYS and a.get('start') in H else None
             for k, b in v.items(): m.AddHint(b, k == here)
         X.append(v)
+    relaxed_fix_vars = []
     for su, g, t, dd, hh in FIX:
         lits = [b for i, a in enumerate(items) if a['subject'] == su and a['group'] == g and set(names(a['teacher'])) & set(names(t))
                 for (d, k), b in X[i].items() if (not dd or DAYS[d] == dd) and (not hh or HN[k] == hh)]
-        if lits: m.AddBoolOr(lits)
+        if lits and relax_fixes:
+            missed = m.NewBoolVar('')
+            m.AddBoolOr(lits + [missed])
+            relaxed_fix_vars.append(missed)
+        elif lits: m.AddBoolOr(lits)
         elif any(a['subject'] == su and a['group'] == g for a in items): notes.append(f'No es compleix el fix: {su} · {g} ({dd} {hh or ""})')
     def cover(i, d, k):
         dur = items[i]['duration']
@@ -124,6 +139,7 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
             list.append(self, x); self.own.append(OWN[0])
     pen = _P()
     def soft(lit, w): pen.append((w, lit))
+    for missed in relaxed_fix_vars: soft(missed, 1_000_000)
     def spans(occ, d, tag):
         """inside[k]: entre la primera i l'última franja ocupada del dia."""
         st = [m.NewBoolVar('') for _ in range(len(HN))]; en = [m.NewBoolVar('') for _ in range(len(HN))]
@@ -236,9 +252,46 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
             for q in ('1q', '2q'): m.Add(sum(C[k] for k in C if k[0] == t and k[3] == q) == total)
         key = low(t)
         lim = CFG['teacher_max_attendance_days_constraints'].get(key)
-        if lim: m.Add(sum(present) <= lim)
+        if lim:
+            baseline_days = sum(
+                any(
+                    t in names(a.get('teacher', ''))
+                    and a.get('day') == DAYS[d]
+                    and a.get('start') in H
+                    for a in prev
+                )
+                for d in range(5)
+            )
+            unscheduled_days = sum(
+                not (a.get('day') in DAYS and a.get('start') in H)
+                for a in prev
+                if t in names(a.get('teacher', ''))
+            )
+            m.Add(sum(present) <= max(lim, baseline_days + unscheduled_days))
+            excess = m.NewIntVar(0, len(present), '')
+            m.Add(excess >= sum(present) - lim)
+            soft(excess, 80000)
         lim = CFG['teacher_max_days_constraints'].get(key)
-        if lim: m.Add(sum(lective) <= lim)
+        if lim:
+            baseline_days = sum(
+                any(
+                    items[i]['day'] == DAYS[d]
+                    and items[i]['start'] in H
+                    and not is_non_class_subject(items[i]['subject'])
+                    for i in ids
+                )
+                for d in range(5)
+            )
+            unscheduled_days = sum(
+                not (a.get('day') in DAYS and a.get('start') in H)
+                for a in prev
+                if t in names(a.get('teacher', ''))
+                and not is_non_class_subject(a.get('subject', ''))
+            )
+            m.Add(sum(lective) <= max(lim, baseline_days + unscheduled_days))
+            excess = m.NewIntVar(0, len(lective), '')
+            m.Add(excess >= sum(lective) - lim)
+            soft(excess, 80000)
     for t, l in LONG.items():
         third = m.NewIntVar(0, 5, ''); m.Add(third >= sum(l) - 2); pen.append((2000, third))
     for room, ids in by_room.items():
@@ -247,6 +300,7 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
                 for q in ('1q', '2q'):
                     m.AddAtMostOne([b for i in ids if quarter(items[i]['subject']) in (None, q) for b in cover(i, d, k)])
     PATI = set(R['grups_pati'])
+    same_day_split = split_allowed_keys(CFG)
     BAL = {}
     for g, ids in by_g.items():
         OWN[0] = ('G', g)
@@ -259,7 +313,25 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
         subj = defaultdict(list)
         for i in ids: subj[(items[i]['subject'], items[i]['teacher'])].append(i)
         for d in range(5):
-            for same in subj.values(): m.Add(sum(b for i in same for b in on_day(i, d)) <= 1)
+            for same in subj.values():
+                for first_pos, first in enumerate(same):
+                    for second in same[first_pos + 1:]:
+                        first_activity, second_activity = items[first], items[second]
+                        if is_unconditionally_repeatable_subject(first_activity['subject']):
+                            continue
+                        first_key = (
+                            low(first_activity['subject']),
+                            low(first_activity['group']),
+                            low(first_activity['teacher']),
+                        )
+                        second_key = (
+                            low(second_activity['subject']),
+                            low(second_activity['group']),
+                            low(second_activity['teacher']),
+                        )
+                        if is_split_allowed(same_day_split, first_key, second_key):
+                            continue
+                        m.Add(sum(on_day(first, d)) + sum(on_day(second, d)) <= 1)
             any_day = OR([b for i in ids for b in on_day(i, d)]); days.append(any_day)
             for q in ('1q', '2q'):
                 occ = []
@@ -405,7 +477,10 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
     def here(i, a):
         return X[i].get((DAYS.index(a['day']), H[a['start']])) if a.get('day') in DAYS and a.get('start') in H else None
     keep = [b for i, a in enumerate(items) if not is_meeting(a) and (b := here(i, a)) is not None]
-    m1.Minimize(sum(1 - b for b in keep) + sum(3000 * x for w, x in pen if w in (3000, 20000, 80000)))
+    m1.Minimize(
+        sum(1 - b for b in keep)
+        + sum(3000 * x for w, x in pen if w in (3000, 20000, 80000, 1_000_000))
+    )
     progress(0.02, 'Buscant una primera solució vàlida')
     sol, _, st = run(m1, LIMIT * 0.4, 45)
     if sol is None and not stop(): sol, _, st = run(m1, LIMIT * 0.4, 45)
@@ -492,5 +567,21 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop):
     for (t, d), opts in DIN.items():
         for w, l in opts:
             if s.Value(l): add(tmpl, d, w, 2, teacher=t, subject='Dinar')
+    if relax_fixes:
+        for su, g, t, dd, hh in FIX:
+            if any(
+                activity['subject'] == su
+                and activity['group'] == g
+                and set(names(activity['teacher'])) & set(names(t))
+                and (not dd or activity['day'] == dd)
+                and (not hh or activity['start'] == hh)
+                for activity in out
+            ):
+                continue
+            if any(a['subject'] == su and a['group'] == g for a in items):
+                notes.append(
+                    f'Fix flexibilitzat: {su} · {g} · {t} '
+                    f'({dd or "qualsevol dia"} {hh or "qualsevol hora"}).'
+                )
     o_notes = notes
     return [Activity(**x) for x in out], o_notes

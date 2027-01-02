@@ -9,12 +9,16 @@ from pathlib import Path
 
 try:
     from backend.application.serializers import serialize_activity, serialize_conflict, serialize_proposal
-    from backend.services.lunch import lunch_warnings
+    from backend.services.fol_gpp import attach_fol_to_gpp, detached_fol
+    from backend.services.lunch import ensure_lunches, lunch_warnings
     from backend.services.quality_summary import quality_notes
+    from backend.services.shared_edges import mid_day_shared, move_shared_to_day_edges
 except ModuleNotFoundError:  # pragma: no cover
     from application.serializers import serialize_activity, serialize_conflict, serialize_proposal
-    from services.lunch import lunch_warnings
+    from services.fol_gpp import attach_fol_to_gpp, detached_fol
+    from services.lunch import ensure_lunches, lunch_warnings
     from services.quality_summary import quality_notes
+    from services.shared_edges import mid_day_shared, move_shared_to_day_edges
 
 RULES_PATH = Path(__file__).resolve().parents[1] / "data" / "regles_horari.json"
 _LOCK = threading.Lock()
@@ -97,9 +101,9 @@ def _fixed(assignments, rules, hour_names):
 def _optimize(use_cases, result):
     # Import diferit: sense OR-Tools l'app continua funcionant amb el generador actual.
     try:
-        from backend.services.ortools_optimizer import optimize
+        from backend.services.ortools_optimizer import OptimizerError, optimize
     except ModuleNotFoundError:  # pragma: no cover
-        from services.ortools_optimizer import optimize
+        from services.ortools_optimizer import OptimizerError, optimize
 
     rules = json.loads(RULES_PATH.read_text(encoding="utf-8"))
     base = use_cases._proposal_store[result["best_proposal"]["id"]]
@@ -122,18 +126,66 @@ def _optimize(use_cases, result):
             preferred.append((item.get("subject"), item.get("group"), wanted))
     locked = {r.get("group") for r in repo.active_group_restrictions() if r.get("locked")}
 
-    optimized, notes = optimize(
-        activities, config, rules, _fixed(assignments, rules, hours), preferred, locked,
-        float(rules.get("minuts", 15)) * 60, _progress, _STOP.is_set,
+    fixes = _fixed(assignments, rules, hours)
+    seconds = float(rules.get("minuts", 15)) * 60
+    try:
+        optimized, notes = optimize(
+            activities, config, rules, fixes, preferred, locked,
+            seconds, _progress, _STOP.is_set,
+        )
+    except OptimizerError as strict_error:
+        optimized, notes = optimize(
+            activities, config, rules, fixes, preferred, locked,
+            seconds, _progress, _STOP.is_set, relax_fixes=True,
+        )
+        notes.insert(
+            0,
+            f"L'optimització estricta no ha trobat solució ({strict_error}); "
+            "s'han flexibilitzat els fixos només com a últim recurs.",
+        )
+
+    def conflict_keys(items):
+        return {
+            use_cases._conflict_key(conflict)
+            for conflict in use_cases._scheduler_engine.validate(use_cases._build_schedule(list(items)))
+        }
+
+    use_cases._insert_default_group_breaks(optimized)
+    attach_fol_to_gpp(optimized, hours, conflict_keys, use_cases._group_gap_violations)
+    move_shared_to_day_edges(optimized, hours, conflict_keys, use_cases._group_gap_violations)
+    ensure_lunches(
+        optimized,
+        hours,
+        conflict_keys,
+        use_cases._resolve_consecutive_pairs(assignments),
     )
 
     conflicts = use_cases._scheduler_engine.validate(use_cases._build_schedule(list(optimized)))
+    coordination_warnings = [
+        warning
+        for warning in base.warnings or []
+        if isinstance(warning, str) and warning.startswith("Reunió de coordinació")
+    ]
+    fol_warnings = [
+        f"No es compleix: {item.subject} ({item.teacher}, {item.group}) no queda enganxat a cap GPP."
+        for item in detached_fol(optimized, hours)
+    ] + [
+        f"No es compleix: {item.subject} ({item.teacher}, {item.group}) queda enmig del dia."
+        for item in mid_day_shared(optimized, hours)
+    ]
     proposal = replace(
         base,
         id=str(uuid.uuid4()),
         activities=optimized,
         conflicts=conflicts,
-        warnings=[*notes, *quality_notes(optimized, days, hours), *use_cases._missing_break_warnings(optimized), *lunch_warnings(optimized, hours)],
+        warnings=[
+            *coordination_warnings,
+            *notes,
+            *fol_warnings,
+            *quality_notes(optimized, days, hours),
+            *use_cases._missing_break_warnings(optimized),
+            *lunch_warnings(optimized, hours),
+        ],
         metadata={"unscheduled_activities": []},
     )
     use_cases._proposal_store[proposal.id] = proposal
