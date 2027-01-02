@@ -4381,7 +4381,8 @@ export default function App() {
                     Mostra inactius ({teachers.filter((t) => t.active === false).length})
                   </label>
                 )}
-                <table className="academic-table">
+                <div className="academic-table-scroll">
+                <table className="academic-table academic-table-teachers">
                   <thead>
                     <tr>
                       <th style={{ cursor: "pointer" }} onClick={() => toggleAcademicSort("name", setAcademicSort)}>Nom{sortIndicator("name", academicSort)}</th>
@@ -4391,10 +4392,10 @@ export default function App() {
                       <th>Hores de centre</th>
                       <th>Coordinació</th>
                       <th title="Reunió de claustre de dimecres (14–15 h). Desmarqueu-la si el professor no hi assisteix.">Claustre</th>
-                      <th title="Coordinació setmanal de dimecres (15–16 h). Desmarqueu-la si el professor no hi assisteix.">Coord. setmanal</th>
-                      <th>Màx. dies/setmana</th>
-                      <th title="Dies que pot venir al centre per qualsevol motiu (classe, coordinació, reunions...). Límit estricte.">Màx. dies assistència</th>
-                      <th title="Pot fer jornada partida (anar a casa entre matí i tarda): no se li omplen els forats amb hores de centre.">Jornada partida</th>
+                      <th title="Coordinació setmanal de dimecres (15–16 h). Desmarqueu-la si el professor no hi assisteix.">Coord. setm.</th>
+                      <th>Màx. dies</th>
+                      <th title="Dies que pot venir al centre per qualsevol motiu (classe, coordinació, reunions...). Límit estricte.">Màx. assist.</th>
+                      <th title="Pot fer jornada partida (anar a casa entre matí i tarda): no se li omplen els forats amb hores de centre.">J. partida</th>
                       <th>Tutor/a de</th>
                       <th>Restriccions</th>
                       <th>Accions</th>
@@ -4451,7 +4452,6 @@ export default function App() {
                           {teacherEdit === t.name ? (
                             <input
                               type="text"
-                              style={{ width: 100 }}
                               value={teacherEditValues.dni}
                               onChange={(event) => setTeacherEditValues({ ...teacherEditValues, dni: event.target.value })}
                             />
@@ -4525,7 +4525,7 @@ export default function App() {
                               max="5"
                               step="1"
                               className="hours-input"
-                              placeholder="Sense límit"
+                              placeholder="—"
                               value={teacherEditValues.max_days}
                               onChange={(event) => setTeacherEditValues({ ...teacherEditValues, max_days: event.target.value })}
                             />
@@ -4543,7 +4543,7 @@ export default function App() {
                               max="5"
                               step="1"
                               className="hours-input"
-                              placeholder="Sense límit"
+                              placeholder="—"
                               value={teacherEditValues.max_attendance_days ?? ""}
                               onChange={(event) => setTeacherEditValues({ ...teacherEditValues, max_attendance_days: event.target.value })}
                             />
@@ -4715,7 +4715,7 @@ export default function App() {
                           max="5"
                           step="1"
                           className="hours-input"
-                          placeholder="Sense límit"
+                          placeholder="—"
                           value={teacherDraft.max_days}
                           onChange={(event) => setTeacherDraft({ ...teacherDraft, max_days: event.target.value })}
                         />
@@ -4727,7 +4727,7 @@ export default function App() {
                           max="5"
                           step="1"
                           className="hours-input"
-                          placeholder="Sense límit"
+                          placeholder="—"
                           value={teacherDraft.max_attendance_days ?? ""}
                           onChange={(event) => setTeacherDraft({ ...teacherDraft, max_attendance_days: event.target.value })}
                         />
@@ -4765,6 +4765,7 @@ export default function App() {
                     </tr>
                   </tbody>
                 </table>
+                </div>
                 </>
                 )}
                 </div>

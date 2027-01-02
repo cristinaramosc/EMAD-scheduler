@@ -1037,6 +1037,73 @@ button.primary:hover:not(:disabled) {
   min-width: 0;
 }
 
+/* Taula de professors: ha de cabre sencera, també en mode d'edició */
+.academic-table-scroll {
+  overflow-x: auto;
+}
+
+.academic-table-teachers {
+  font-size: 12px;
+  min-width: 960px;
+  table-layout: fixed;
+}
+
+.academic-table-teachers th,
+.academic-table-teachers td {
+  overflow-wrap: anywhere;
+  padding: 5px 4px;
+}
+
+.academic-table-teachers th {
+  font-size: 10px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.academic-table-teachers input:not([type="checkbox"]) {
+  box-sizing: border-box;
+  font-size: 12px;
+  min-width: 0;
+  padding: 3px 4px;
+  width: 100%;
+}
+
+.academic-table-teachers button {
+  font-size: 11px;
+  margin: 1px 0;
+  padding: 2px 6px;
+}
+
+.academic-table-teachers th:nth-child(1) { width: 11%; }
+.academic-table-teachers th:nth-child(2) { width: 4%; }
+.academic-table-teachers th:nth-child(3) { width: 7%; }
+.academic-table-teachers th:nth-child(4) { width: 9%; }
+.academic-table-teachers th:nth-child(5) { width: 6%; }
+.academic-table-teachers th:nth-child(6) { width: 11%; }
+.academic-table-teachers th:nth-child(7) { width: 5%; }
+.academic-table-teachers th:nth-child(8) { width: 6%; }
+.academic-table-teachers th:nth-child(9) { width: 5%; }
+.academic-table-teachers th:nth-child(10) { width: 6%; }
+.academic-table-teachers th:nth-child(11) { width: 5%; }
+.academic-table-teachers th:nth-child(12) { width: 6%; }
+.academic-table-teachers th:nth-child(13) { width: 10%; }
+.academic-table-teachers th:nth-child(14) { width: 9%; }
+
+.academic-table-teachers .coordination-cell {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.academic-table-teachers .coordination-cell input[type="text"] {
+  min-width: 0;
+}
+
+.academic-table-teachers td:nth-child(1) input,
+.academic-table-teachers .coordination-cell input {
+  font-size: 11px;
+}
+
 .academic-table tbody tr:last-child td {
   border-bottom: none;
 }
