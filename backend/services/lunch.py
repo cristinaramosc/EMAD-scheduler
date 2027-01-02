@@ -1,7 +1,7 @@
 """Dinar del professorat: 1 h lliure entre les 12:00 i les 16:00.
 
 L'ha de tenir qui, el mateix dia, fa classe a un grup de matí i a un de tarda,
-i qui fa classe a 1r COM el dimecres a la tarda. Per fer-li lloc només es
+i qui fa classe el dimecres a la tarda (a qualsevol grup). Per fer-li lloc només es
 canvien hores dins del mateix dia: mai es canvia el dia de cap activitat.
 """
 from __future__ import annotations
@@ -10,12 +10,14 @@ try:
     from backend.scheduler_engine.models.activity import Activity
     from backend.scheduler_engine.quarter_utils import group_names, quarter_suffix
     from backend.scheduler_engine.teacher_utils import teacher_names
+    from backend.scheduler_engine.subject_utils import is_non_class_subject
     from backend.services.coordination_meetings import is_joint_coordination_subject
     from backend.services.linked_activities import linked_partners, move_linked
 except ModuleNotFoundError:  # pragma: no cover
     from scheduler_engine.models.activity import Activity
     from scheduler_engine.quarter_utils import group_names, quarter_suffix
     from scheduler_engine.teacher_utils import teacher_names
+    from scheduler_engine.subject_utils import is_non_class_subject
     from services.coordination_meetings import is_joint_coordination_subject
     from services.linked_activities import linked_partners, move_linked
 
@@ -52,7 +54,9 @@ def _needs_lunch(items, day):
         if groups & MORNING_GROUPS and groups & AFTERNOON_GROUPS:
             return True
     return day.strip().casefold() in _WEDNESDAY and any(
-        "1r com" in _groups(a) and _minutes(a.start) >= 14 * 60 for a in items
+        _groups(a) and not is_non_class_subject(a.subject)
+        and (_minutes(a.start) >= 14 * 60 or _minutes(a.start) + int(a.duration) * 30 > 15 * 60)
+        for a in items
     )
 
 
@@ -232,5 +236,6 @@ def lunch_broken(classes, day_name, hour_names) -> bool:
         if groups & MORNING_GROUPS and groups & AFTERNOON_GROUPS:
             return True
     return day_name.strip().casefold() in _WEDNESDAY and any(
-        "1r com" in g and start >= hours.get("14:00", 10**6) for g, _q, start, _e in classes
+        g and (start >= hours.get("14:00", 10**6) or end > hours.get("15:00", 10**6))
+        for g, _q, start, end in classes
     )

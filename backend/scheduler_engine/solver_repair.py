@@ -611,7 +611,7 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                             m.AddBoolOr([variable_i.Not(), variable_j.Not(), repeated])
                             soft_terms.append(repeated)
 
-    # Dinar: qui barreja grups de matí i tarda (o fa 1r COM dimecres a la tarda)
+    # Dinar: qui barreja grups de matí i tarda (o fa classe dimecres a la tarda)
     # ha de tenir 1 h lliure entre les 12:00 i les 16:00.
     hour_at = {str(name): position for position, name in enumerate(hour_names)}
     if "12:00" in hour_at and "16:00" in hour_at:
@@ -636,7 +636,10 @@ def _solve(requirements, context, time_limit_s, pins, consecutive_pairs, quarter
                 for q in ("1q", "2q")
             ]
             if d < len(day_names_cf) and day_names_cf[d] in ("dimecres", "wednesday"):
-                late = [v for i, s, _du, v in items if "1r com" in groups_of(i) and s >= hour_at.get("14:00", 10**6)]
+                late = [
+                    v for i, s, du, v in items if groups_of(i)
+                    and (s >= hour_at.get("14:00", 10**6) or s + du > hour_at.get("15:00", 10**6))
+                ]
                 cases.append((late, late))
             miss = m.NewBoolVar(f"nolunch_{t}_{d}")
             needed = False

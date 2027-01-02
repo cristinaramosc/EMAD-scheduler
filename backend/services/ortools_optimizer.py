@@ -191,15 +191,17 @@ def optimize(prev, CFG, R, FIX, PREF, locked, seconds, progress, stop, relax_fix
             three = m.NewBoolVar(''); m.Add(n >= 6).OnlyEnforceIf(three)
             short = m.NewBoolVar(''); m.AddBoolOr([pres.Not(), three, short]); soft(short, 8)
             # dinar: després del grup de matí i abans del de tarda
-            M, A, L = [], [], []  # L: tarda partida (1r COM dimecres), demana dinar
+            M, A, L = [], [], []  # L: classe de dimecres a la tarda, demana dinar
             for i in ids:
                 gs = {low(g) for g in names(items[i]['group'])}
-                if tut(items[i]) or not gs: continue
+                if not gs: continue
                 for (dd, s), b in X[i].items():
                     if dd != d: continue
-                    late_com = any(DAYS[d] == p['dia'] and low(p['grup']) in gs and s >= H[p['fins']] for p in SPLIT)
-                    if late_com: L.append(b)
-                    if gs & AFTERNOON_GROUPS or late_com: A.append((s, s + items[i]['duration'], b))
+                    late_wed = (DAYS[d] == 'Dimecres' and (s >= H['14:00'] or s + items[i]['duration'] > H['15:00'])
+                                and not is_non_class_subject(items[i]['subject']))
+                    if late_wed: L.append(b)
+                    if tut(items[i]): continue
+                    if gs & AFTERNOON_GROUPS or (late_wed and s >= H['14:00']): A.append((s, s + items[i]['duration'], b))
                     elif gs & MORNING_GROUPS: M.append((s, s + items[i]['duration'], b))
             lunch = None
             if (M and A) or L:
